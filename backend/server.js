@@ -12,6 +12,7 @@ const eventRoutes = require("./routes/events");
 const adminRoutes = require("./routes/admin");
 const orderRoutes = require("./routes/orders");
 const eventSubmissionRoutes = require("./routes/event-submissions");
+const petugasRoutes = require("./routes/petugas");
 
 const app = express();
 
@@ -55,6 +56,7 @@ app.use("/api/events", eventRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/orders", orderRoutes);
 app.use("/api/event-submissions", eventSubmissionRoutes);
+app.use("/api/petugas", petugasRoutes);
 
 // KATEGORI
 app.get("/api/categories", async (req, res) => {

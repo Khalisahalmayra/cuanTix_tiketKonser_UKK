@@ -12,7 +12,7 @@ import {
 
 // .env.local → NEXT_PUBLIC_API_BASE_URL=http://localhost:5000
 const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:5000";
+  process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:4000";
 
 const ONLINE_SINCE_KEY = "petugas_online_since";
 

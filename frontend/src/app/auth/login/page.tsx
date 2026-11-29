@@ -71,8 +71,13 @@ const handleSubmit = async (e: React.FormEvent) => {
       return;
     }
 
-    window.location.href =
-      data.user.role === "admin" ? "/admin" : "/home";
+    if (data.user.role === "admin") {
+  window.location.href = "/admin";
+} else if (data.user.role === "petugas") {
+  window.location.href = "/petugas/scan";
+} else {
+  window.location.href = "/home";
+}
   } catch {
     setError("Tidak bisa terhubung ke server.");
   } finally {
