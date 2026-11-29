@@ -1,3 +1,4 @@
+/* eslint-disable @next/next/no-img-element */
 "use client";
 
 import { Suspense, useEffect, useState } from "react";
@@ -5,249 +6,486 @@ import { useRouter, useSearchParams } from "next/navigation";
 import HomeNavbar from "@/components/navbar/HomeNavbar";
 import GradientIcon from "@/components/icon/GradientIcon";
 
-const poster = "/image/snada-event.png";
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
+const FALLBACK_IMAGE = "/image/snada-event.png";
 
-// Harga per kategori (samakan dengan data di halaman checkout)
-const prices: Record<string, number> = {
-  "DIAMOND SPOT A": 6000000,
-  "DIAMOND SPOT B": 6000000,
-  VIP: 2500000,
-  "PLATINUM A": 1800000,
-  "PLATINUM B": 1800000,
-  "GOLD A": 1500000,
-  "GOLD B": 1500000,
-  "SILVER A": 1200000,
-  "SILVER B": 1200000,
-  "BRONZE A": 1000000,
-  "BRONZE B": 1000000,
-  FESTIVAL: 750000,
+type Ticket = {
+  id: number | string;
+  ticket_code: string;
+  holder_name?: string;
+  is_used?: boolean;
 };
 
-// Lebar batang barcode dekoratif (px)
-const barcodeBars = [4, 10, 4, 6, 10, 4, 4, 10, 6, 4, 10, 4, 6, 10, 4, 10, 4, 6];
+type OrderItem = {
+  id: number | string;
+  quantity: number;
+  unit_price: number;
+  ticket_types?: {
+    id: number | string;
+    name: string;
+  };
+};
 
-const nextSteps = [
-  {
-    title: "Simpan ke galeri anda",
-    desc: "Unduh PDF atau simpan kode QR ke ponsel Anda. Tangkapan layar (screenshot) dapat diterima.",
-  },
-  {
-    title: "Pastikan data anda sesuai",
-    desc: "Pastikan kartu identitas fisik Anda sesuai dengan data pembeli tiket.",
-  },
-  {
-    title: "Arahan acara",
-    desc: "Datang sesuai jadwal dan ikuti arahan panitia untuk pengalaman masuk yang nyaman.",
-  },
-];
+type OrderDetail = {
+  id: number | string;
+  order_code: string;
+  total_amount: number;
+  status: "pending" | "paid" | "cancelled" | "expired";
+  expires_at: string;
+  created_at: string;
+  paid_at?: string;
+  customer_name?: string;
+  customer_email?: string;
+  customer_phone?: string;
+  events?: {
+    id: number | string;
+    title: string;
+    slug: string;
+    banner_url?: string;
+    poster_url?: string;
+    city: string;
+    venue: string;
+    start_at: string;
+  };
+  order_items?: OrderItem[];
+  tickets?: Ticket[];
+};
 
 const formatPrice = (price: number) => "Rp" + price.toLocaleString("id-ID");
 
-const outlineButton =
-  "flex w-full items-center justify-center gap-3 rounded-lg border border-pink-400 px-6 py-3 font-bold text-purple-800 transition hover:bg-pink-50";
+function formatEventDate(iso?: string): string {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "-";
+  return (
+    new Intl.DateTimeFormat("id-ID", {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZone: "Asia/Jakarta",
+    }).format(d) + " WIB"
+  );
+}
 
-function SuksesContent() {
+function BarcodeDisplay() {
+  const bars = [
+    2, 1, 3, 1, 1, 2, 3, 1, 2, 1, 1, 3, 2, 1, 1, 2, 3, 1, 2, 1, 1, 3, 2, 1, 1,
+    2, 1, 3, 1, 2,
+  ];
+  return (
+    <div className="flex h-12 items-stretch gap-[3px] bg-white p-1">
+      {bars.map((w, i) => (
+        <div key={i} className="bg-gray-800" style={{ width: `${w * 2}px` }} />
+      ))}
+    </div>
+  );
+}
+
+function PembayaranHasilContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const orderCode = searchParams.get("orderCode");
+  const statusParam = searchParams.get("status");
 
-  const ticketName = searchParams.get("ticket") ?? "DIAMOND SPOT A";
-  const qty = Math.max(1, Number(searchParams.get("qty")) || 1);
-  const total = (prices[ticketName] ?? 0) * qty;
+  const [order, setOrder] = useState<OrderDetail | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [checking, setChecking] = useState<boolean>(false);
+  const [error, setError] = useState<string>("");
 
-  const [orderId, setOrderId] = useState("");
-  const [paidAt, setPaidAt] = useState("");
-  const [emailSent, setEmailSent] = useState(false);
-
-  // Dibaca di client supaya tidak beda antara server dan browser
   useEffect(() => {
-    setPaidAt(
-      new Date().toLocaleDateString("id-ID", {
-        weekday: "long",
-        day: "numeric",
-        month: "long",
-        year: "numeric",
+    if (!orderCode) return;
+    let cancelled = false;
+
+    // Jika parameter status=success, pastikan backend mengonfirmasi dan menerbitkan tiket
+    const syncAction =
+      statusParam === "success"
+        ? fetch(`${API_URL}/api/orders/${encodeURIComponent(orderCode)}/confirm`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+          }).catch(() => {})
+        : fetch(`${API_URL}/api/orders/${encodeURIComponent(orderCode)}/status`, {
+            credentials: "include",
+          }).catch(() => {});
+
+    syncAction
+      .then(() =>
+        fetch(`${API_URL}/api/orders/${encodeURIComponent(orderCode)}`, {
+          credentials: "include",
+        })
+      )
+      .then(async (res) => {
+        if (cancelled) return;
+        if (res.status === 401) {
+          router.push(
+            `/auth/login?redirect=${encodeURIComponent(
+              window.location.pathname + window.location.search
+            )}`
+          );
+          return;
+        }
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.message || "Gagal memuat status pesanan.");
+        }
+        return res.json();
       })
+      .then((data: OrderDetail | undefined) => {
+        if (cancelled || !data) return;
+        setOrder(data);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        if (err instanceof Error) {
+          setError(err.message);
+        } else {
+          setError("Gagal memuat status pembayaran.");
+        }
+        setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [orderCode, statusParam, router]);
+
+  const refreshStatus = () => {
+    if (!orderCode || checking) return;
+    setChecking(true);
+
+    const syncAction =
+      statusParam === "success" || (order && order.status === "pending")
+        ? fetch(`${API_URL}/api/orders/${encodeURIComponent(orderCode)}/confirm`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+          }).catch(() => {})
+        : fetch(`${API_URL}/api/orders/${encodeURIComponent(orderCode)}/status`, {
+            credentials: "include",
+          }).catch(() => {});
+
+    syncAction
+      .then(() =>
+        fetch(`${API_URL}/api/orders/${encodeURIComponent(orderCode)}`, {
+          credentials: "include",
+        })
+      )
+      .then(async (res) => {
+        if (!res.ok) throw new Error("Gagal menyegarkan status.");
+        return res.json();
+      })
+      .then((data: OrderDetail) => {
+        if (data) setOrder(data);
+      })
+      .catch(() => { })
+      .finally(() => setChecking(false));
+  };
+
+  if (!orderCode) {
+    return (
+      <main className="min-h-screen bg-white text-black">
+        <HomeNavbar />
+        <div className="mx-auto flex max-w-[600px] flex-col items-center gap-4 px-6 py-24 text-center">
+          <GradientIcon type="ticket" size={48} />
+          <h1 className="text-xl font-bold text-gray-900">
+            Nomor Pesanan Tidak Ditemukan
+          </h1>
+          <p className="text-sm text-gray-600">
+            URL status pembayaran tidak memiliki parameter nomor pesanan yang valid.
+          </p>
+          <button
+            onClick={() => router.push("/home")}
+            className="mt-4 rounded-full px-8 py-2.5 text-sm font-semibold text-white shadow-md transition hover:opacity-95"
+            style={{
+              background: "linear-gradient(90deg, #7C3AED 0%, #E91E8C 100%)",
+            }}
+          >
+            Kembali ke Beranda
+          </button>
+        </div>
+      </main>
     );
-    try {
-      setOrderId(sessionStorage.getItem("orderId") ?? "");
-    } catch {}
-  }, []);
+  }
 
-  const handleDownload = () => {
-    // TODO: ganti dengan unduhan PDF e-tiket dari backend
-    window.print();
-  };
+  if (loading) {
+    return (
+      <main className="min-h-screen bg-white text-black">
+        <HomeNavbar />
+        <div className="mx-auto flex max-w-[600px] flex-col items-center gap-4 px-6 py-28 text-center">
+          <div className="h-10 w-10 animate-spin rounded-full border-4 border-purple-200 border-t-purple-600" />
+          <p className="text-sm font-semibold text-gray-600">
+            Memverifikasi status pembayaran dari server…
+          </p>
+        </div>
+      </main>
+    );
+  }
 
-  const handleSendEmail = () => {
-    // TODO: panggil API kirim e-tiket ke email pembeli
-    setEmailSent(true);
-  };
+  if (error || !order) {
+    return (
+      <main className="min-h-screen bg-white text-black">
+        <HomeNavbar />
+        <div className="mx-auto flex max-w-[600px] flex-col items-center gap-4 px-6 py-24 text-center">
+          <GradientIcon type="ticket" size={48} />
+          <h1 className="text-xl font-bold text-gray-900">
+            Status Pembayaran Tidak Ditemukan
+          </h1>
+          <p className="text-sm text-gray-600">
+            {error || "Nomor pesanan tidak valid atau Anda belum memiliki akses ke pesanan ini."}
+          </p>
+          <button
+            onClick={() => router.push("/home")}
+            className="mt-4 rounded-full px-8 py-2.5 text-sm font-semibold text-white shadow-md transition hover:opacity-95"
+            style={{
+              background: "linear-gradient(90deg, #7C3AED 0%, #E91E8C 100%)",
+            }}
+          >
+            Kembali ke Beranda
+          </button>
+        </div>
+      </main>
+    );
+  }
+
+  const event = order.events;
+  const posterImg = event?.poster_url || event?.banner_url || FALLBACK_IMAGE;
+  const lokasi = event ? [event.venue, event.city].filter(Boolean).join(", ") : "Venue Konser";
+  const tanggal = formatEventDate(event?.start_at);
 
   return (
-    <main className="min-h-screen bg-white pb-16 text-black">
+    <main className="min-h-screen bg-[#F8F9FD] pb-16 text-black">
       <HomeNavbar />
 
-      <div className="mx-auto max-w-[1450px] px-5 pt-6 lg:px-10">
-        {/* ================= PEMBAYARAN BERHASIL ================= */}
-        <section className="rounded-2xl border border-pink-300 px-6 py-8 text-center">
-          <div className="mx-auto flex justify-center">
-            <GradientIcon type="checkCircle" size={72} />
-          </div>
+      <div className="mx-auto max-w-[1000px] px-5 pt-8 sm:px-8">
+        {/* ================= KONDISI 1: PEMBAYARAN BERHASIL (PAID) ================= */}
+        {order.status === "paid" && (
+          <section className="overflow-hidden rounded-3xl border border-purple-100 bg-white shadow-sm">
+            {/* Header Sukses */}
+            <div className="border-b border-gray-100 px-6 py-10 text-center sm:px-12">
+              <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">
+                <GradientIcon type="checkCircle" size={64} />
+              </div>
 
-          <h1 className="mt-4 bg-gradient-to-r from-purple-800 to-pink-500 bg-clip-text text-xl font-bold text-transparent md:text-2xl">
-            PEMBAYARAN ANDA BERHASIL
-          </h1>
-
-          <p className="mx-auto mt-4 max-w-2xl text-sm leading-relaxed text-purple-800">
-            Anda telah selesai melakukan pembayaran pada Tanggal{" "}
-            <b>{paidAt || "-"}</b>. Jangan lewatkan acara ini, tiket ini berlaku
-            sampai <b>Sabtu, 10 Oktober 2026.</b>
-          </p>
-          <p className="mt-3 text-sm text-purple-800">
-            Saatnya memulai perjalanan menuju pengalaman yang tak terlupakan.
-          </p>
-        </section>
-
-        <div className="mt-8 grid grid-cols-1 items-start gap-8 lg:grid-cols-2 lg:gap-12">
-          {/* ================= KIRI: E-TIKET ================= */}
-          <section className="mx-auto w-full max-w-[440px] min-w-0 overflow-hidden rounded-xl border border-pink-300 bg-white shadow-md lg:mx-0">
-            <img
-              src={poster}
-              alt="Poster Snada Indonesia 2026"
-              className="aspect-[1.7/1] w-full object-cover"
-            />
-
-            <div className="border-b border-pink-300 px-5 py-5">
-              <h2 className="font-bold text-purple-800">{ticketName}</h2>
-              <p className="mt-2 text-sm">
-                Total ({qty} Tiket):{" "}
-                <span className="ml-1 text-pink-600">{formatPrice(total)}</span>
-              </p>
-            </div>
-
-            <div className="border-b border-pink-300 px-5 py-4 text-sm">
-              <p>Tanggal yang Dipilih:</p>
-              <p className="mt-2 text-purple-800">Sabtu, 10 Oktober 2026</p>
-            </div>
-
-            <ul className="space-y-3 px-5 py-4 text-sm text-purple-800">
-              <li className="flex items-center gap-3">
-                <GradientIcon type="wallet" size={20} />
-                Pengembalian dana tidak diperbolehkan.
-              </li>
-              <li className="flex items-center gap-3">
-                <GradientIcon type="ticket" size={20} />
-                Konfirmasi Instan
-              </li>
-              <li className="flex items-center gap-3">
-                <GradientIcon type="calendar" size={20} />
-                Berlaku pada 10 Oktober 2026
-              </li>
-            </ul>
-
-            <div className="h-2 bg-gradient-to-r from-purple-800 to-pink-500" />
-
-            <div className="flex items-center justify-between gap-3 px-5 py-4 text-sm">
-              <span>Total Pembayaran:</span>
-              <span className="font-bold">{formatPrice(total)}</span>
-            </div>
-
-            {/* Stub: ID pemesanan + barcode */}
-            <div className="relative bg-gradient-to-b from-purple-800 to-pink-500 px-6 pb-6 pt-5 text-center text-white">
-              <span
-                aria-hidden="true"
-                className="absolute -left-3 top-4 h-6 w-6 rounded-full border border-pink-300 bg-white"
-              />
-              <span
-                aria-hidden="true"
-                className="absolute -right-3 top-4 h-6 w-6 rounded-full border border-pink-300 bg-white"
-              />
-
-              <p className="text-sm font-bold">ID Pemesanan :</p>
-              <p className="mt-1 text-sm font-bold tracking-[0.3em]">
-                #{orderId || "----------"}
+              <h1 className="mt-5 bg-gradient-to-r from-purple-800 to-pink-600 bg-clip-text text-2xl font-black text-transparent md:text-3xl">
+                PEMBAYARAN ANDA BERHASIL
+              </h1>
+              <p className="mt-2 text-sm text-gray-600 sm:text-base">
+                Terima kasih! Tiket resmi Anda telah berhasil diterbitkan dan siap
+                digunakan pada hari acara.
               </p>
 
-              <div
-                aria-hidden="true"
-                className="mx-auto mt-4 flex h-24 items-stretch justify-center gap-[5px]"
-              >
-                {barcodeBars.map((w, i) => (
-                  <span key={i} className="bg-white" style={{ width: w }} />
-                ))}
+              <div className="mt-6 inline-flex flex-wrap items-center justify-center gap-3 rounded-2xl bg-purple-50/70 px-6 py-3 text-xs sm:text-sm">
+                <span className="text-gray-500">Nomor Pesanan:</span>
+                <span className="font-extrabold text-purple-900">
+                  {order.order_code}
+                </span>
+                <span className="text-gray-300">|</span>
+                <span className="text-gray-500">Total Dibayar:</span>
+                <span className="font-extrabold text-purple-900">
+                  {formatPrice(order.total_amount)}
+                </span>
+              </div>
+            </div>
+
+            {/* Rincian Event & E-Tiket */}
+            <div className="space-y-6 px-6 py-8 sm:px-10">
+              <div className="flex flex-col gap-5 rounded-2xl border border-gray-100 bg-gray-50/50 p-5 sm:flex-row sm:items-center">
+                <img
+                  src={posterImg}
+                  alt={event?.title || "Event Poster"}
+                  className="h-28 w-28 rounded-xl object-cover shadow-xs sm:h-24 sm:w-24"
+                />
+                <div className="space-y-1.5 text-sm">
+                  <span className="rounded-md bg-purple-100 px-2.5 py-0.5 text-xs font-bold text-purple-800">
+                    E-Tiket Terverifikasi
+                  </span>
+                  <h3 className="text-lg font-bold text-gray-900">
+                    {event?.title || "Konser CuanTix"}
+                  </h3>
+                  <p className="flex items-center gap-1.5 text-gray-600">
+                    <GradientIcon type="calendar" size={16} />
+                    {tanggal}
+                  </p>
+                  <p className="flex items-center gap-1.5 text-gray-600">
+                    <GradientIcon type="mapPin" size={16} />
+                    {lokasi}
+                  </p>
+                </div>
+              </div>
+
+              {/* Daftar Kode Tiket / Barcode */}
+              <div>
+                <h4 className="text-sm font-bold uppercase tracking-wider text-gray-700">
+                  Tiket Resmi Anda ({order.tickets?.length || order.order_items?.length || 1})
+                </h4>
+
+                <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  {order.tickets && order.tickets.length > 0 ? (
+                    order.tickets.map((t, idx) => (
+                      <div
+                        key={t.id}
+                        className="flex flex-col justify-between rounded-2xl border border-pink-200 bg-gradient-to-br from-white to-purple-50/40 p-5 shadow-2xs"
+                      >
+                        <div>
+                          <span className="text-xs font-semibold text-pink-600">
+                            Tiket #{idx + 1}
+                          </span>
+                          <p className="mt-1 font-extrabold text-gray-900">
+                            {t.holder_name || order.customer_name || "Pemegang Tiket"}
+                          </p>
+                          <p className="mt-0.5 font-mono text-xs text-gray-500">
+                            Kode: {t.ticket_code}
+                          </p>
+                        </div>
+                        <div className="mt-4 flex items-center justify-between border-t border-dashed border-gray-200 pt-3">
+                          <BarcodeDisplay />
+                          <span className="text-[11px] font-bold text-emerald-700">
+                            Aktif
+                          </span>
+                        </div>
+                      </div>
+                    ))
+                  ) : (
+                    <div className="col-span-2 rounded-xl border border-purple-100 bg-purple-50/50 p-4 text-center text-sm text-purple-900">
+                      Tiket Anda telah terdaftar atas pesanan <strong>{order.order_code}</strong>.
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Tombol Aksi */}
+              <div className="flex flex-col items-center justify-center gap-4 pt-4 sm:flex-row">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="w-full rounded-xl border border-purple-300 bg-white py-3 px-6 text-sm font-bold text-purple-800 shadow-xs transition hover:bg-purple-50 sm:w-auto"
+                >
+                  Cetak / Simpan PDF
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => router.push("/home")}
+                  className="w-full rounded-xl py-3 px-8 text-sm font-extrabold text-white shadow-md transition hover:opacity-95 sm:w-auto"
+                  style={{
+                    background:
+                      "linear-gradient(90deg, #7C3AED 0%, #E91E8C 100%)",
+                  }}
+                >
+                  Kembali ke Beranda
+                </button>
               </div>
             </div>
           </section>
+        )}
 
-          {/* ================= KANAN: AKSI ================= */}
-          <section className="min-w-0 space-y-8">
-            {/* Unduh / kirim */}
-            <div className="space-y-4 rounded-xl border border-pink-300 p-6 md:px-10">
-              <button type="button" onClick={handleDownload} className={outlineButton}>
-                <GradientIcon type="download" size={20} />
-                Unduh Menggunakan PDF
+        {/* ================= KONDISI 2: PEMBAYARAN PENDING ================= */}
+        {order.status === "pending" && (
+          <section className="overflow-hidden rounded-3xl border border-amber-200 bg-white p-8 shadow-sm text-center sm:p-12">
+            <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-amber-50 text-amber-600">
+              <GradientIcon type="clock" size={56} />
+            </div>
+
+            <h1 className="mt-5 text-2xl font-black text-amber-900 md:text-3xl">
+              MENUNGGU PEMBAYARAN
+            </h1>
+            <p className="mx-auto mt-2 max-w-lg text-sm text-gray-600 sm:text-base">
+              Pesanan Anda dengan nomor{" "}
+              <strong className="text-purple-900">{order.order_code}</strong> telah
+              dibuat. Harap segera selesaikan pembayaran sebelum batas waktu berakhir.
+            </p>
+
+            <div className="mt-6 inline-flex items-center gap-2 rounded-2xl bg-amber-50 px-6 py-3 text-sm font-semibold text-amber-900">
+              <span>Total Tagihan:</span>
+              <span className="text-lg font-extrabold text-purple-900">
+                {formatPrice(order.total_amount)}
+              </span>
+            </div>
+
+            <div className="mt-8 flex flex-col items-center justify-center gap-4 sm:flex-row">
+              <button
+                type="button"
+                onClick={refreshStatus}
+                disabled={checking}
+                className="w-full rounded-xl border border-amber-300 bg-white py-3 px-6 text-sm font-bold text-amber-900 shadow-xs transition hover:bg-amber-50 disabled:opacity-50 sm:w-auto"
+              >
+                {checking ? "Memeriksa Status..." : "Periksa Ulang Status"}
               </button>
 
               <button
                 type="button"
-                onClick={handleSendEmail}
-                disabled={emailSent}
-                className={`${outlineButton} disabled:cursor-default disabled:hover:bg-transparent`}
+                onClick={() =>
+                  router.push(
+                    `/pembayaran?orderCode=${encodeURIComponent(order.order_code)}`
+                  )
+                }
+                className="w-full rounded-xl py-3 px-8 text-sm font-extrabold text-white shadow-md transition hover:opacity-95 sm:w-auto"
+                style={{
+                  background:
+                    "linear-gradient(90deg, #7C3AED 0%, #E91E8C 100%)",
+                }}
               >
-                <GradientIcon type="send" size={20} />
-                {emailSent ? "E-tiket Terkirim ke Email Anda" : "Kirim ke Email Anda"}
-              </button>
-            </div>
-
-            {/* Apa selanjutnya */}
-            <div className="rounded-xl border border-pink-300 p-6 md:px-10">
-              <h2 className="flex items-center gap-3 font-bold text-purple-800">
-                <span className="flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-br from-purple-700 to-pink-500">
-                  <GradientIcon type="help" size={16} color="#ffffff" />
-                </span>
-                Apa Selanjutnya?
-              </h2>
-
-              <ol className="mt-6 space-y-5">
-                {nextSteps.map((step, i) => (
-                  <li key={step.title} className="flex gap-4">
-                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border-2 border-purple-700 text-xs font-bold text-purple-800">
-                      {i + 1}
-                    </span>
-                    <div>
-                      <p className="text-sm font-bold text-purple-800">{step.title}</p>
-                      <p className="mt-1 text-sm leading-snug text-pink-700">{step.desc}</p>
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            </div>
-
-            {/* Navigasi */}
-            <div className="space-y-4 md:px-10">
-              <button type="button" onClick={() => router.push("/home")} className={outlineButton}>
-                Kembali ke halaman utama
-              </button>
-              <button
-                type="button"
-                // TODO: sesuaikan dengan route riwayat transaksi kamu
-                onClick={() => router.push("/cek-pembelian")}
-                className={outlineButton}
-              >
-                Lihat riwayat transaksi anda
+                Bayar Sekarang (Midtrans)
               </button>
             </div>
           </section>
-        </div>
+        )}
+
+        {/* ================= KONDISI 3: PEMBAYARAN EXPIRED / CANCELLED ================= */}
+        {(order.status === "expired" || order.status === "cancelled") && (
+          <section className="overflow-hidden rounded-3xl border border-red-200 bg-white p-8 shadow-sm text-center sm:p-12">
+            <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-red-50 text-red-600">
+              <GradientIcon type="close" size={56} />
+            </div>
+
+            <h1 className="mt-5 text-2xl font-black text-red-900 md:text-3xl">
+              {order.status === "expired"
+                ? "WAKTU PEMBAYARAN KADALUWARSA"
+                : "PEMBAYARAN DIBATALKAN"}
+            </h1>
+            <p className="mx-auto mt-2 max-w-lg text-sm text-gray-600 sm:text-base">
+              Pesanan nomor <strong>{order.order_code}</strong> tidak berhasil
+              diselesaikan dalam batas waktu yang ditentukan.
+            </p>
+
+            <div className="mt-8 flex flex-col items-center justify-center gap-4 sm:flex-row">
+              {event?.slug && (
+                <button
+                  type="button"
+                  onClick={() => router.push(`/detail-tiket/${event.slug}`)}
+                  className="w-full rounded-xl py-3 px-8 text-sm font-extrabold text-white shadow-md transition hover:opacity-95 sm:w-auto"
+                  style={{
+                    background:
+                      "linear-gradient(90deg, #7C3AED 0%, #E91E8C 100%)",
+                  }}
+                >
+                  Pesan Ulang Tiket
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => router.push("/home")}
+                className="w-full rounded-xl border border-gray-300 bg-white py-3 px-6 text-sm font-bold text-gray-700 shadow-xs transition hover:bg-gray-50 sm:w-auto"
+              >
+                Kembali ke Beranda
+              </button>
+            </div>
+          </section>
+        )}
       </div>
     </main>
   );
 }
 
-export default function PembayaranBerhasilPage() {
+export default function PembayaranHasilPage() {
   return (
     <Suspense fallback={null}>
-      <SuksesContent />
+      <PembayaranHasilContent />
     </Suspense>
   );
 }

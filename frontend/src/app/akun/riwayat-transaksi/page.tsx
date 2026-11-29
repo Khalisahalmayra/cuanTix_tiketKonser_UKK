@@ -1,15 +1,45 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import HomeNavbar from "@/components/navbar/HomeNavbar";
 import GradientIcon from "@/components/icon/GradientIcon";
 import AccountSidebar, { type AccountUser } from "@/components/account/AccountSidebar";
 
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
 const BORDER_GRADIENT = "linear-gradient(90deg,#7C3AED 0%,#E91E8C 100%)";
 const TITLE_GRADIENT = "linear-gradient(90deg,#E91E8C 0%,#5B1AA8 100%)";
 
 type TrxStatus = "berhasil" | "menunggu" | "gagal";
 type FilterId = "semua" | TrxStatus;
+
+type ApiOrderItem = {
+  id: number | string;
+  quantity: number;
+  unit_price: number;
+  ticket_types?: {
+    id: number | string;
+    name: string;
+  };
+};
+
+type ApiOrder = {
+  id: number | string;
+  order_code: string;
+  total_amount: number;
+  status: "pending" | "paid" | "cancelled" | "expired";
+  expires_at: string;
+  created_at: string;
+  events?: {
+    id: number | string;
+    title: string;
+    slug: string;
+    city: string;
+    venue: string;
+    start_at: string;
+  };
+  order_items?: ApiOrderItem[];
+};
 
 type Transaction = {
   id: string;
@@ -18,35 +48,8 @@ type Transaction = {
   method: string;
   amount: number;
   status: TrxStatus;
+  orderCode: string;
 };
-
-// TODO: ganti dengan data transaksi asli dari backend (per user)
-const TRANSACTIONS: Transaction[] = [
-  {
-    id: "TRX-20261105-001",
-    title: "Tiket Konser Musik Akhir Tahun x2",
-    date: "5 Nov 2026, 19:42",
-    method: "GoPay",
-    amount: 700000,
-    status: "berhasil",
-  },
-  {
-    id: "TRX-20261101-014",
-    title: "Tiket Festival Kuliner Nusantara",
-    date: "1 Nov 2026, 10:15",
-    method: "Transfer BCA",
-    amount: 150000,
-    status: "menunggu",
-  },
-  {
-    id: "TRX-20261022-007",
-    title: "Tiket Seminar Teknologi 2026",
-    date: "22 Okt 2026, 08:03",
-    method: "Kartu Kredit",
-    amount: 250000,
-    status: "gagal",
-  },
-];
 
 const FILTERS: { id: FilterId; label: string }[] = [
   { id: "semua", label: "Semua" },
@@ -63,17 +66,100 @@ const STATUS_META: Record<TrxStatus, { label: string; className: string }> = {
 
 const formatPrice = (price: number) => "Rp" + price.toLocaleString("id-ID");
 
+function formatDate(iso?: string): string {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "-";
+  return new Intl.DateTimeFormat("id-ID", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "Asia/Jakarta",
+  }).format(d) + " WIB";
+}
+
 export default function RiwayatTransaksiPage() {
-  // TODO: ganti dengan data user asli dari session/auth
-  const [user] = useState<AccountUser>({
-    nama: "Iput Cantik",
+  const router = useRouter();
+
+  const [user, setUser] = useState<AccountUser>({
+    nama: "User CuanTix",
     tipe: "Personal",
     foto: "/image/avatar.png",
   });
 
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
   const [filter, setFilter] = useState<FilterId>("semua");
 
-  const filtered = TRANSACTIONS.filter((t) => filter === "semua" || t.status === filter);
+  useEffect(() => {
+    let cancelled = false;
+
+    // 1. Ambil data profil user
+    fetch(`${API_URL}/api/auth/me`, { credentials: "include" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.user) return;
+        setUser({
+          nama: data.user.name || "User CuanTix",
+          tipe: data.user.role === "admin" ? "Admin" : "Personal",
+          foto: "/image/avatar.png",
+        });
+      })
+      .catch(() => {});
+
+    // 2. Ambil daftar pesanan riil dari backend
+    fetch(`${API_URL}/api/orders`, { credentials: "include" })
+      .then(async (res) => {
+        if (cancelled) return;
+        if (res.status === 401) {
+          router.push(`/auth/login?redirect=${encodeURIComponent(window.location.pathname)}`);
+          return;
+        }
+        if (!res.ok) throw new Error("Gagal mengambil data pesanan");
+        return res.json();
+      })
+      .then((data) => {
+        if (cancelled || !data?.orders) return;
+
+        const mapped: Transaction[] = (data.orders as ApiOrder[]).map((o) => {
+          let status: TrxStatus = "gagal";
+          if (o.status === "paid") status = "berhasil";
+          else if (o.status === "pending") status = "menunggu";
+
+          const totalQty = (o.order_items || []).reduce(
+            (sum, it) => sum + (Number(it.quantity) || 1),
+            0
+          );
+          const eventTitle = o.events?.title || "Tiket Konser / Event";
+          const title = totalQty > 1 ? `${eventTitle} (${totalQty} Tiket)` : eventTitle;
+
+          return {
+            id: o.order_code,
+            orderCode: o.order_code,
+            title,
+            date: formatDate(o.created_at),
+            method: "Midtrans Payment",
+            amount: o.total_amount,
+            status,
+          };
+        });
+
+        setTransactions(mapped);
+        setLoading(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [router]);
+
+  const filtered = transactions.filter((t) => filter === "semua" || t.status === filter);
 
   return (
     <div className="min-h-screen bg-[#F2F2F2]" style={{ fontFamily: "'Poppins', 'Inter', sans-serif" }}>
@@ -97,7 +183,7 @@ export default function RiwayatTransaksiPage() {
             Riwayat Transaksi
           </h1>
           <p className="mt-1 text-[13px] text-gray-700">
-            Semua pembayaran yang pernah kamu lakukan.
+            Semua pembayaran tiket yang pernah kamu lakukan.
           </p>
 
           {/* Filter */}
@@ -132,7 +218,14 @@ export default function RiwayatTransaksiPage() {
             })}
           </div>
 
-          {filtered.length === 0 ? (
+          {loading ? (
+            <div className="mt-6 flex flex-col items-center justify-center rounded-[10px] bg-white px-6 py-16 shadow-[0_2px_4px_rgba(0,0,0,0.15)]">
+              <div className="h-8 w-8 animate-spin rounded-full border-4 border-purple-200 border-t-purple-600" />
+              <p className="mt-3 text-[13px] font-semibold text-gray-500">
+                Memuat riwayat transaksi…
+              </p>
+            </div>
+          ) : filtered.length === 0 ? (
             /* KOSONG */
             <section className="mt-6 flex flex-col items-center gap-3 rounded-[10px] bg-white px-6 py-16 text-center shadow-[0_2px_4px_rgba(0,0,0,0.15)]">
               <GradientIcon type="fileText" size={48} />
@@ -154,10 +247,19 @@ export default function RiwayatTransaksiPage() {
                   return (
                     <li
                       key={t.id}
-                      className="flex flex-wrap items-center justify-between gap-3 px-5 py-4"
+                      onClick={() => {
+                        if (t.status === "berhasil") {
+                          router.push(`/pembayaran-berhasil?orderCode=${encodeURIComponent(t.orderCode)}`);
+                        } else if (t.status === "menunggu") {
+                          router.push(`/pembayaran?orderCode=${encodeURIComponent(t.orderCode)}`);
+                        }
+                      }}
+                      className="flex cursor-pointer flex-wrap items-center justify-between gap-3 px-5 py-4 transition-colors hover:bg-gray-50/80"
                     >
                       <div className="min-w-0 flex-1">
-                        <p className="truncate text-[14px] font-bold text-gray-900">{t.title}</p>
+                        <p className="truncate text-[14px] font-bold text-gray-900 hover:text-purple-700">
+                          {t.title}
+                        </p>
                         <p className="mt-0.5 text-[12px] text-gray-500">
                           {t.id} · {t.date}
                         </p>

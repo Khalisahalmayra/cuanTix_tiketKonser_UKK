@@ -1,11 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import HomeNavbar from "@/components/navbar/HomeNavbar";
 import GradientIcon from "@/components/icon/GradientIcon";
 import AccountSidebar, { type AccountUser } from "@/components/account/AccountSidebar";
 
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
 const BORDER_GRADIENT = "linear-gradient(90deg,#7C3AED 0%,#E91E8C 100%)";
 const TITLE_GRADIENT = "linear-gradient(90deg,#E91E8C 0%,#5B1AA8 100%)";
 const BUTTON_PINK = "#EC407A";
@@ -20,6 +21,35 @@ const OUTLINE_STYLE = {
 type OrderStatus = "aktif" | "selesai" | "dibatalkan";
 type FilterId = "semua" | OrderStatus;
 
+type ApiOrderItem = {
+  id: number | string;
+  quantity: number;
+  unit_price: number;
+  ticket_types?: {
+    id: number | string;
+    name: string;
+  };
+};
+
+type ApiOrder = {
+  id: number | string;
+  order_code: string;
+  total_amount: number;
+  status: "pending" | "paid" | "cancelled" | "expired";
+  expires_at: string;
+  created_at: string;
+  events?: {
+    id: number | string;
+    title: string;
+    slug: string;
+    city: string;
+    venue: string;
+    start_at: string;
+    end_at?: string;
+  };
+  order_items?: ApiOrderItem[];
+};
+
 type Order = {
   id: string;
   event: string;
@@ -28,38 +58,8 @@ type Order = {
   jumlah: number;
   total: number;
   status: OrderStatus;
+  orderCode: string;
 };
-
-// TODO: ganti dengan data pesanan asli dari backend (per user)
-const ORDERS: Order[] = [
-  {
-    id: "ORD-88120",
-    event: "Konser Musik Akhir Tahun",
-    tanggal: "20 Des 2026, 19:00",
-    lokasi: "Istora Senayan, Jakarta Pusat",
-    jumlah: 2,
-    total: 700000,
-    status: "aktif",
-  },
-  {
-    id: "ORD-87004",
-    event: "Seminar Teknologi 2026",
-    tanggal: "30 Okt 2026, 09:00",
-    lokasi: "Balai Kartini, Jakarta Selatan",
-    jumlah: 1,
-    total: 250000,
-    status: "selesai",
-  },
-  {
-    id: "ORD-86311",
-    event: "Festival Kuliner Nusantara",
-    tanggal: "12 Okt 2026, 11:00",
-    lokasi: "JIExpo Kemayoran, Jakarta Pusat",
-    jumlah: 3,
-    total: 450000,
-    status: "dibatalkan",
-  },
-];
 
 const FILTERS: { id: FilterId; label: string }[] = [
   { id: "semua", label: "Semua" },
@@ -76,19 +76,110 @@ const STATUS_META: Record<OrderStatus, { label: string; className: string }> = {
 
 const formatPrice = (price: number) => "Rp" + price.toLocaleString("id-ID");
 
+function formatEventDate(iso?: string): string {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "-";
+  return new Intl.DateTimeFormat("id-ID", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "Asia/Jakarta",
+  }).format(d) + " WIB";
+}
+
 export default function PesananPage() {
   const router = useRouter();
 
-  // TODO: ganti dengan data user asli dari session/auth
-  const [user] = useState<AccountUser>({
-    nama: "Iput Cantik",
+  const [user, setUser] = useState<AccountUser>({
+    nama: "User CuanTix",
     tipe: "Personal",
     foto: "/image/avatar.png",
   });
 
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
   const [filter, setFilter] = useState<FilterId>("semua");
 
-  const filtered = ORDERS.filter((o) => filter === "semua" || o.status === filter);
+  useEffect(() => {
+    let cancelled = false;
+
+    // 1. Profil user
+    fetch(`${API_URL}/api/auth/me`, { credentials: "include" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (cancelled || !data?.user) return;
+        setUser({
+          nama: data.user.name || "User CuanTix",
+          tipe: data.user.role === "admin" ? "Admin" : "Personal",
+          foto: "/image/avatar.png",
+        });
+      })
+      .catch(() => {});
+
+    // 2. Daftar pesanan
+    fetch(`${API_URL}/api/orders`, { credentials: "include" })
+      .then(async (res) => {
+        if (cancelled) return;
+        if (res.status === 401) {
+          router.push(`/auth/login?redirect=${encodeURIComponent(window.location.pathname)}`);
+          return;
+        }
+        if (!res.ok) throw new Error("Gagal mengambil daftar pesanan");
+        return res.json();
+      })
+      .then((data) => {
+        if (cancelled || !data?.orders) return;
+
+        const now = Date.now();
+        const mapped: Order[] = (data.orders as ApiOrder[]).map((o) => {
+          let status: OrderStatus = "dibatalkan";
+          if (o.status === "paid") {
+            const eventEnd = o.events?.end_at ? new Date(o.events.end_at).getTime() : null;
+            const eventStart = o.events?.start_at ? new Date(o.events.start_at).getTime() : null;
+            if ((eventEnd && now > eventEnd) || (!eventEnd && eventStart && now > eventStart + 86400000)) {
+              status = "selesai";
+            } else {
+              status = "aktif";
+            }
+          }
+
+          const totalQty = (o.order_items || []).reduce(
+            (sum, it) => sum + (Number(it.quantity) || 1),
+            0
+          );
+
+          const event = o.events;
+          const lokasi = event ? [event.venue, event.city].filter(Boolean).join(", ") : "Venue Konser";
+
+          return {
+            id: o.order_code,
+            orderCode: o.order_code,
+            event: event?.title || "Konser CuanTix",
+            tanggal: formatEventDate(event?.start_at),
+            lokasi,
+            jumlah: totalQty,
+            total: o.total_amount,
+            status,
+          };
+        });
+
+        setOrders(mapped);
+        setLoading(false);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [router]);
+
+  const filtered = orders.filter((o) => filter === "semua" || o.status === filter);
 
   return (
     <div className="min-h-screen bg-[#F2F2F2]" style={{ fontFamily: "'Poppins', 'Inter', sans-serif" }}>
@@ -112,8 +203,8 @@ export default function PesananPage() {
             Pesanan Kamu
           </h1>
           <p className="mt-1 text-[13px] text-gray-700">
-            {ORDERS.length > 0
-              ? `${ORDERS.length} pesanan`
+            {orders.length > 0
+              ? `${orders.length} pesanan`
               : "Tiket dan pesananmu akan muncul di sini"}
           </p>
 
@@ -149,7 +240,14 @@ export default function PesananPage() {
             })}
           </div>
 
-          {filtered.length === 0 ? (
+          {loading ? (
+            <div className="mt-6 flex flex-col items-center justify-center rounded-[10px] bg-white px-6 py-16 shadow-[0_2px_4px_rgba(0,0,0,0.15)]">
+              <div className="h-8 w-8 animate-spin rounded-full border-4 border-purple-200 border-t-purple-600" />
+              <p className="mt-3 text-[13px] font-semibold text-gray-500">
+                Memuat daftar pesanan…
+              </p>
+            </div>
+          ) : filtered.length === 0 ? (
             /* KOSONG */
             <section className="mt-6 flex flex-col items-center gap-3 rounded-[10px] bg-white px-6 py-16 text-center shadow-[0_2px_4px_rgba(0,0,0,0.15)]">
               <GradientIcon type="ticket" size={48} />
@@ -213,7 +311,13 @@ export default function PesananPage() {
                         </p>
                         {o.status === "aktif" && (
                           <button
-                            onClick={() => router.push(`/akun/pesanan/${o.id}`)}
+                            onClick={() =>
+                              router.push(
+                                `/pembayaran-berhasil?orderCode=${encodeURIComponent(
+                                  o.orderCode
+                                )}`
+                              )
+                            }
                             className="h-[36px] rounded-full px-8 text-[13px] font-semibold text-white shadow-md transition-opacity hover:opacity-90"
                             style={{ background: BUTTON_PINK }}
                           >

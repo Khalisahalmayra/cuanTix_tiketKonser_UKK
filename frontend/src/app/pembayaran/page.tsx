@@ -1,395 +1,647 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useState, useCallback } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import Script from "next/script";
 import HomeNavbar from "@/components/navbar/HomeNavbar";
-import GradientIcon, { GradientIconType } from "@/components/icon/GradientIcon";
+import GradientIcon from "@/components/icon/GradientIcon";
 import EventBanner from "@/components/banner/EventBanner";
-import PaymentTimerBar from "@/components/payment/PaymentTimerBar";
-import { clearPaymentTimer, usePaymentTimer } from "@/hooks/usePaymentTimer";
 
-// Harga per kategori (samakan dengan data di halaman checkout)
-const prices: Record<string, number> = {
-  "DIAMOND SPOT A": 6000000,
-  "DIAMOND SPOT B": 6000000,
-  VIP: 2500000,
-  "PLATINUM A": 1800000,
-  "PLATINUM B": 1800000,
-  "GOLD A": 1500000,
-  "GOLD B": 1500000,
-  "SILVER A": 1200000,
-  "SILVER B": 1200000,
-  "BRONZE A": 1000000,
-  "BRONZE B": 1000000,
-  FESTIVAL: 750000,
+declare global {
+  interface Window {
+    snap?: {
+      pay: (
+        token: string,
+        options?: {
+          onSuccess?: (result: unknown) => void;
+          onPending?: (result: unknown) => void;
+          onError?: (result: unknown) => void;
+          onClose?: () => void;
+        }
+      ) => void;
+    };
+  }
+}
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
+const MIDTRANS_CLIENT_KEY = process.env.NEXT_PUBLIC_MIDTRANS_CLIENT_KEY || "";
+const IS_PRODUCTION =
+  process.env.NEXT_PUBLIC_MIDTRANS_IS_PRODUCTION === "true";
+
+const SNAP_SCRIPT_URL = IS_PRODUCTION
+  ? "https://app.midtrans.com/snap/snap.js"
+  : "https://app.sandbox.midtrans.com/snap/snap.js";
+
+const FALLBACK_IMAGE = "/image/snada-event.png";
+
+type OrderItem = {
+  id: number | string;
+  quantity: number;
+  unit_price: number;
+  ticket_types?: {
+    id: number | string;
+    name: string;
+    description?: string;
+  };
 };
 
-type Method = "bank" | "kartu" | "ewallet";
-
-const methods: { id: Method; label: string; icon: GradientIconType }[] = [
-  { id: "bank", label: "Transfer Bank", icon: "landmark" },
-  { id: "kartu", label: "Kartu Kredit", icon: "creditCard" },
-  { id: "ewallet", label: "E Wallet", icon: "qrCode" },
-];
-
-const ewallets = ["GoPay", "OVO", "DANA", "ShopeePay"];
-
-// Lebar batang barcode dekoratif (px)
-const barcodeBars = [4, 10, 4, 6, 10, 4, 4, 10, 6, 4, 10, 4, 6, 10, 4, 10, 4, 6];
+type OrderDetail = {
+  id: number | string;
+  order_code: string;
+  total_amount: number;
+  status: "pending" | "paid" | "cancelled" | "expired";
+  expires_at: string;
+  created_at: string;
+  snap_token?: string | null;
+  customer_name?: string;
+  customer_email?: string;
+  customer_phone?: string;
+  midtrans_configured?: boolean;
+  events?: {
+    id: number | string;
+    title: string;
+    slug: string;
+    banner_url?: string;
+    poster_url?: string;
+    city: string;
+    venue: string;
+    start_at: string;
+    end_at?: string;
+  };
+  order_items?: OrderItem[];
+};
 
 const formatPrice = (price: number) => "Rp" + price.toLocaleString("id-ID");
 
-const inputClass =
-  "h-[46px] w-full rounded-md border border-pink-400 bg-white px-4 text-sm outline-none transition focus:border-purple-600 focus:ring-2 focus:ring-purple-200";
-
-function CopyField({
-  value,
-  copyValue,
-  copied,
-  onCopy,
-}: {
-  value: string;
-  copyValue: string;
-  copied: boolean;
-  onCopy: (text: string) => void;
-}) {
+function formatEventDate(iso?: string): string {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "-";
   return (
-    <div className="flex items-center justify-between gap-3 rounded-md border border-pink-400 px-4 py-3 text-sm">
-      <span className="font-medium">{value}</span>
-      <button
-        type="button"
-        onClick={() => onCopy(copyValue)}
-        className="flex items-center gap-1.5 text-xs font-bold text-purple-800 transition hover:text-pink-600"
-      >
-        <GradientIcon type="copy" size={15} />
-        {copied ? "Tersalin" : "copy"}
-      </button>
-    </div>
+    new Intl.DateTimeFormat("id-ID", {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZone: "Asia/Jakarta",
+    }).format(d) + " WIB"
   );
 }
 
 function PembayaranContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const orderCode = searchParams.get("orderCode");
 
-  const ticketName = searchParams.get("ticket") ?? "DIAMOND SPOT A";
-  const qty = Math.max(1, Number(searchParams.get("qty")) || 1);
-  const total = (prices[ticketName] ?? 0) * qty;
+  const [order, setOrder] = useState<OrderDetail | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string>("");
+  const [isPaying, setIsPaying] = useState<boolean>(false);
+  const [errorMessage, setErrorMessage] = useState<string>("");
+  const [secondsLeft, setSecondsLeft] = useState<number>(0);
 
-  // Timer lanjutan dari halaman input data pribadi
-  const secondsLeft = usePaymentTimer();
-  const expired = secondsLeft === 0;
-
-  const [method, setMethod] = useState<Method>("bank");
-  const [ewallet, setEwallet] = useState("");
-  const [copied, setCopied] = useState<string | null>(null);
-  const [orderId, setOrderId] = useState("");
-
-  // ID pemesanan dibuat sekali lalu disimpan, supaya tidak berubah saat refresh
-  // TODO: ganti dengan ID dan nomor VA asli dari backend
+  // 1. Fetch order details from backend
   useEffect(() => {
+    if (!orderCode) return;
+    let cancelled = false;
+
+    fetch(`${API_URL}/api/orders/${encodeURIComponent(orderCode)}`, {
+      credentials: "include",
+    })
+      .then(async (res) => {
+        if (cancelled) return;
+        if (res.status === 401) {
+          router.push(
+            `/auth/login?redirect=${encodeURIComponent(
+              window.location.pathname + window.location.search
+            )}`
+          );
+          return;
+        }
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.message || "Pesanan tidak ditemukan.");
+        }
+        return res.json();
+      })
+      .then((data: OrderDetail | undefined) => {
+        if (cancelled || !data) return;
+        setOrder(data);
+
+        // Hitung sisa waktu pembayaran
+        if (data.expires_at) {
+          const expiry = new Date(data.expires_at).getTime();
+          const now = Date.now();
+          const diff = Math.max(0, Math.floor((expiry - now) / 1000));
+          setSecondsLeft(diff);
+        }
+
+        // Jika pesanan sudah dibayar, langsung alihkan ke halaman hasil
+        if (data.status === "paid") {
+          router.push(
+            `/pembayaran-berhasil?orderCode=${encodeURIComponent(orderCode)}`
+          );
+        }
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        if (err instanceof Error) {
+          setError(err.message);
+        } else {
+          setError("Gagal memuat pesanan.");
+        }
+        setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [orderCode, router]);
+
+  const refreshOrder = useCallback(() => {
+    if (!orderCode) return;
+    fetch(`${API_URL}/api/orders/${encodeURIComponent(orderCode)}`, {
+      credentials: "include",
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: OrderDetail | null) => {
+        if (data) setOrder(data);
+      })
+      .catch(() => {});
+  }, [orderCode]);
+
+  // 2. Countdown timer
+  useEffect(() => {
+    if (secondsLeft <= 0) return;
+
+    const timer = setInterval(() => {
+      setSecondsLeft((prev) => {
+        if (prev <= 1) {
+          clearInterval(timer);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [secondsLeft]);
+
+  // Format detik menjadi MM:SS
+  const formatTimer = (totalSeconds: number) => {
+    const mins = Math.floor(totalSeconds / 60);
+    const secs = totalSeconds % 60;
+    return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  };
+
+  const isExpired = secondsLeft === 0 && Boolean(order?.expires_at);
+
+  // 3. Trigger Midtrans Snap Payment
+  const handlePayNow = async () => {
+    if (!order || isPaying || isExpired || order.status !== "pending") return;
+
+    setIsPaying(true);
+    setErrorMessage("");
+
     try {
-      let id = sessionStorage.getItem("orderId");
-      if (!id) {
-        id =
-          "BYEW" +
-          Math.random().toString(36).slice(2, 8).toUpperCase().padEnd(6, "0");
-        sessionStorage.setItem("orderId", id);
+      let snapToken = order.snap_token;
+
+      // Jika token belum ada di order, mintakan ke backend
+      if (!snapToken) {
+        const tokenRes = await fetch(
+          `${API_URL}/api/orders/${encodeURIComponent(order.order_code)}/snap-token`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+          }
+        );
+
+        const tokenData = await tokenRes.json();
+        if (!tokenRes.ok) {
+          throw new Error(
+            tokenData.message || "Gagal mendapatkan Snap Token pembayaran."
+          );
+        }
+
+        snapToken = tokenData.snap_token;
       }
-      setOrderId(id);
-    } catch {
-      setOrderId("BYEW10255Q");
+
+      if (!snapToken) {
+        throw new Error("Snap Token tidak diterima dari Midtrans.");
+      }
+
+      // Periksa apakah Snap JS sudah dimuat di window
+      if (typeof window !== "undefined" && window.snap) {
+        window.snap.pay(snapToken, {
+          onSuccess: async function (result: unknown) {
+            setIsPaying(false);
+            try {
+              const resObj = (result && typeof result === "object" ? result : {}) as Record<string, unknown>;
+              await fetch(
+                `${API_URL}/api/orders/${encodeURIComponent(order.order_code)}/confirm`,
+                {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  credentials: "include",
+                  body: JSON.stringify({
+                    payment_type: resObj.payment_type,
+                    result: resObj,
+                  }),
+                }
+              );
+            } catch (e) {
+              console.warn("Konfirmasi otomatis pembayaran ke backend:", e);
+            }
+            router.push(
+              `/pembayaran-berhasil?orderCode=${encodeURIComponent(
+                order.order_code
+              )}&status=success`
+            );
+          },
+          onPending: function () {
+            setIsPaying(false);
+            router.push(
+              `/pembayaran-berhasil?orderCode=${encodeURIComponent(
+                order.order_code
+              )}&status=pending`
+            );
+          },
+          onError: function () {
+            setIsPaying(false);
+            router.push(
+              `/pembayaran-berhasil?orderCode=${encodeURIComponent(
+                order.order_code
+              )}&status=error`
+            );
+          },
+          onClose: function () {
+            setIsPaying(false);
+            // Refresh status pesanan jika pembayaran selesai sebelum popup ditutup
+            refreshOrder();
+          },
+        });
+      } else {
+        throw new Error(
+          "SDK Midtrans Snap sedang dimuat atau koneksi terhalang. Mohon segarkan (refresh) halaman."
+        );
+      }
+    } catch (err: unknown) {
+      if (err instanceof Error) {
+        setErrorMessage(err.message);
+      } else {
+        setErrorMessage("Terjadi kesalahan saat memulai pembayaran Midtrans.");
+      }
+      setIsPaying(false);
     }
-  }, []);
-
-  const virtualAccount = "8940 1122 3456 7890";
-
-  const handleCopy = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(text);
-      setTimeout(() => setCopied(null), 1500);
-    } catch {}
   };
 
-  const handleFinish = () => {
-    if (expired) return;
-    // TODO: konfirmasi pembayaran ke backend, lalu sesuaikan route tujuan
-    clearPaymentTimer();
-    router.push(
-    `/pembayaran-berhasil?ticket=${encodeURIComponent(ticketName)}&qty=${qty}`
+  /* ---------- Loading / Error View ---------- */
+  if (!orderCode) {
+    return (
+      <main className="min-h-screen bg-white text-black">
+        <HomeNavbar />
+        <div className="mx-auto flex max-w-[600px] flex-col items-center gap-3 px-6 py-24 text-center">
+          <GradientIcon type="ticket" size={48} />
+          <h1 className="text-xl font-bold text-gray-900">
+            Nomor Pesanan Tidak Ditemukan
+          </h1>
+          <p className="text-sm text-gray-600">
+            URL pembayaran tidak memiliki parameter nomor pesanan.
+          </p>
+          <button
+            onClick={() => router.push("/home")}
+            className="mt-4 rounded-full px-8 py-2.5 text-sm font-semibold text-white shadow-md transition hover:opacity-95"
+            style={{
+              background: "linear-gradient(90deg, #7C3AED 0%, #E91E8C 100%)",
+            }}
+          >
+            Kembali ke Beranda
+          </button>
+        </div>
+      </main>
     );
-  };
+  }
+
+  if (loading) {
+    return (
+      <main className="min-h-screen bg-white text-black">
+        <HomeNavbar />
+        <div className="mx-auto flex max-w-[600px] flex-col items-center gap-4 px-6 py-28 text-center">
+          <div className="h-10 w-10 animate-spin rounded-full border-4 border-purple-200 border-t-purple-600" />
+          <p className="text-sm font-semibold text-gray-600">
+            Memuat informasi pembayaran pesanan…
+          </p>
+        </div>
+      </main>
+    );
+  }
+
+  if (error || !order) {
+    return (
+      <main className="min-h-screen bg-white text-black">
+        <HomeNavbar />
+        <div className="mx-auto flex max-w-[600px] flex-col items-center gap-3 px-6 py-24 text-center">
+          <GradientIcon type="ticket" size={48} />
+          <h1 className="text-xl font-bold text-gray-900">
+            Pesanan Tidak Ditemukan
+          </h1>
+          <p className="text-sm text-gray-600">
+            {error || "Nomor pesanan tidak valid atau Anda belum memiliki akses ke pesanan ini."}
+          </p>
+          <button
+            onClick={() => router.push("/home")}
+            className="mt-4 rounded-full px-8 py-2.5 text-sm font-semibold text-white shadow-md transition hover:opacity-95"
+            style={{
+              background: "linear-gradient(90deg, #7C3AED 0%, #E91E8C 100%)",
+            }}
+          >
+            Kembali ke Beranda
+          </button>
+        </div>
+      </main>
+    );
+  }
+
+  const event = order.events;
+  const bannerImg = event?.banner_url || event?.poster_url || FALLBACK_IMAGE;
+  const lokasi = event ? [event.venue, event.city].filter(Boolean).join(", ") : "Venue Konser";
+  const tanggal = formatEventDate(event?.start_at);
+  const items = order.order_items || [];
+  const totalQty = items.reduce((sum, it) => sum + (Number(it.quantity) || 0), 0);
 
   return (
-    <main className="min-h-screen bg-white text-black">
-      <HomeNavbar />
-
-      <EventBanner
-        image="/image/snada-event.png"
-        title="Snada Indonesia - 2026"
-        location="Istora Senayan, Jakarta Pusat"
-        date="Sabtu, 10 October 2026 - 22.00 WIB"
-        price="Rp750.000"
-        category="Konser Musik Pop"
+    <main className="min-h-screen bg-[#F8F9FD] text-black">
+      {/* Midtrans Snap Script Loader */}
+      <Script
+        src={SNAP_SCRIPT_URL}
+        data-client-key={MIDTRANS_CLIENT_KEY}
+        strategy="afterInteractive"
       />
 
-      <PaymentTimerBar secondsLeft={secondsLeft} />
+      {/* NAVBAR */}
+      <HomeNavbar />
 
-      <div className="mx-auto grid max-w-[1450px] grid-cols-1 items-start gap-8 px-5 py-8 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] lg:gap-10 lg:px-10">
-        {/* ================= KIRI: METODE PEMBAYARAN ================= */}
-        <section className="min-w-0 space-y-6">
-          {/* Selesaikan pembayaran */}
-          <div>
-            <h2 className="flex items-center gap-3 font-bold text-purple-800">
-              <GradientIcon type="wallet" size={24} />
-              Selesaikan Pembayaran
-            </h2>
-            <p className="mt-3 text-sm leading-relaxed text-purple-800">
-              Tiket Anda telah dikunci. Selesaikan pembayaran dalam batas waktu
-              yang ditentukan untuk mengamankan tempat Anda di area lantai.
-            </p>
-          </div>
+      {/* BANNER EVENT HEADER */}
+      <EventBanner
+        image={bannerImg}
+        title={event?.title || "Pembayaran Tiket Konser"}
+        location={lokasi}
+        date={tanggal}
+        price={formatPrice(order.total_amount)}
+        category="Pembayaran Tiket Resmi"
+      />
 
-          {/* Pilih metode */}
-          <div>
-            <h2 className="flex items-center gap-3 font-bold text-purple-800">
-              <GradientIcon type="creditCard" size={24} />
-              Pilih Metode Pembayaran
-            </h2>
+      {/* COUNTDOWN TIMER BAR */}
+      <div className="w-full border-b border-purple-100 bg-purple-50/70 py-3 text-center">
+        <div className="mx-auto flex max-w-[1450px] items-center justify-center gap-3 px-5 text-sm font-semibold text-purple-900">
+          <GradientIcon type="clock" size={18} />
+          <span>
+            {isExpired
+              ? "Waktu pembayaran telah habis. Pesanan ini sudah kadaluwarsa."
+              : `Selesaikan pembayaran dalam ${formatTimer(secondsLeft)} untuk mengamankan tiket Anda.`}
+          </span>
+        </div>
+      </div>
 
-            <div className="mt-4 grid grid-cols-3 gap-3">
-              {methods.map((m) => {
-                const active = method === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => setMethod(m.id)}
-                    aria-pressed={active}
-                    className={`flex h-[72px] flex-col items-center justify-center gap-1.5 rounded-lg border text-xs font-bold text-purple-800 transition md:text-sm ${
-                      active
-                        ? "border-purple-600 bg-purple-50 shadow-[0_3px_8px_-2px_rgba(124,58,237,0.4)]"
-                        : "border-pink-400 hover:bg-pink-50"
-                    }`}
-                  >
-                    <GradientIcon type={m.icon} size={22} />
-                    {m.label}
-                  </button>
-                );
-              })}
+      {/* KONTEN UTAMA */}
+      <div className="mx-auto grid max-w-[1450px] grid-cols-1 items-start gap-8 px-5 py-8 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)] lg:gap-10 lg:px-10">
+        {/* ================= KOLOM KIRI ================= */}
+        <section className="space-y-6">
+          {/* Status Alert Error jika ada */}
+          {errorMessage && (
+            <div className="rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-700 shadow-sm">
+              <p className="font-bold">Kendala Pembayaran</p>
+              <p className="mt-1">{errorMessage}</p>
             </div>
-          </div>
+          )}
 
-          {/* Detail metode */}
-          <div className="rounded-xl border border-pink-300 p-5">
-            {method === "bank" && (
-              <>
-                <p className="mb-5 flex items-center gap-3 text-sm font-bold text-purple-800">
-                  <span className="rounded bg-gradient-to-r from-purple-700 to-pink-500 px-2 py-0.5 text-xs text-white">
-                    Cuantix
-                  </span>
-                  Virtual Account
-                </p>
+          {/* Notice jika Midtrans Server Key belum diatur */}
+          {order.midtrans_configured === false && (
+            <div className="rounded-2xl border border-amber-300 bg-amber-50 p-5 text-sm text-amber-900 shadow-sm">
+              <h4 className="font-bold text-amber-950">
+                Informasi Konfigurasi Midtrans
+              </h4>
+              <p className="mt-1 leading-relaxed">
+                Kredensial <code>MIDTRANS_SERVER_KEY</code> belum diisi di file{" "}
+                <code>backend/.env</code>. Anda dapat memasukkan Server Key dan
+                Client Key dari Midtrans Sandbox Anda untuk mencoba proses bayar secara live.
+              </p>
+            </div>
+          )}
 
-                <p className="mb-2 text-sm font-medium">Nomor Akun:</p>
-                <CopyField
-                  value={virtualAccount}
-                  copyValue={virtualAccount.replace(/\s/g, "")}
-                  copied={copied === virtualAccount.replace(/\s/g, "")}
-                  onCopy={handleCopy}
-                />
-
-                <p className="mb-2 mt-4 text-sm font-medium">Total:</p>
-                <CopyField
-                  value={formatPrice(total)}
-                  copyValue={String(total)}
-                  copied={copied === String(total)}
-                  onCopy={handleCopy}
-                />
-
-                <p className="mt-4 flex items-start gap-2 text-xs leading-relaxed text-purple-800">
-                  <span className="mt-0.5">
-                    <GradientIcon type="info" size={15} />
-                  </span>
-                  Pastikan Anda mentransfer jumlah yang tepat. Tiket Anda akan
-                  diterbitkan secara otomatis dalam waktu 15 menit setelah
-                  konfirmasi pembayaran.
-                </p>
-              </>
-            )}
-
-            {method === "kartu" && (
-              <div className="space-y-4">
-                <p className="text-sm font-bold text-purple-800">Kartu Kredit / Debit</p>
-                <div>
-                  <label htmlFor="cardNumber" className="mb-1 block text-sm font-medium">
-                    Nomor Kartu
-                  </label>
-                  <input
-                    id="cardNumber"
-                    inputMode="numeric"
-                    maxLength={19}
-                    placeholder="0000 0000 0000 0000"
-                    className={inputClass}
-                  />
-                </div>
-                <div>
-                  <label htmlFor="cardName" className="mb-1 block text-sm font-medium">
-                    Nama di Kartu
-                  </label>
-                  <input id="cardName" className={inputClass} />
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label htmlFor="cardExp" className="mb-1 block text-sm font-medium">
-                      Berlaku Hingga
-                    </label>
-                    <input id="cardExp" placeholder="MM/YY" maxLength={5} className={inputClass} />
-                  </div>
-                  <div>
-                    <label htmlFor="cardCvv" className="mb-1 block text-sm font-medium">
-                      CVV
-                    </label>
-                    <input id="cardCvv" inputMode="numeric" maxLength={4} className={inputClass} />
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {method === "ewallet" && (
+          {/* 1. INFORMASI PESANAN */}
+          <div className="rounded-2xl border border-purple-100 bg-white p-6 shadow-sm">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-4">
               <div>
-                <p className="mb-4 text-sm font-bold text-purple-800">Pilih E Wallet</p>
-                <div className="grid grid-cols-2 gap-3">
-                  {ewallets.map((name) => (
-                    <button
-                      key={name}
-                      type="button"
-                      onClick={() => setEwallet(name)}
-                      aria-pressed={ewallet === name}
-                      className={`rounded-lg border py-3 text-sm font-bold text-purple-800 transition ${
-                        ewallet === name
-                          ? "border-purple-600 bg-purple-50"
-                          : "border-pink-400 hover:bg-pink-50"
-                      }`}
-                    >
-                      {name}
-                    </button>
-                  ))}
+                <span className="text-xs font-semibold uppercase tracking-wider text-gray-500">
+                  Nomor Pesanan
+                </span>
+                <p className="mt-0.5 text-lg font-extrabold text-purple-900">
+                  {order.order_code}
+                </p>
+              </div>
+              <span className="inline-flex items-center rounded-full bg-purple-50 px-3.5 py-1 text-xs font-bold text-purple-700">
+                {order.status === "pending"
+                  ? "Menunggu Pembayaran"
+                  : order.status === "paid"
+                  ? "Sudah Dibayar"
+                  : "Kadaluwarsa"}
+              </span>
+            </div>
+
+            <div className="mt-5 space-y-4">
+              <h3 className="text-sm font-bold uppercase tracking-wider text-gray-600">
+                Rincian Tiket
+              </h3>
+
+              {items.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-center justify-between rounded-xl border border-gray-100 bg-gray-50/60 p-4"
+                >
+                  <div>
+                    <h4 className="font-bold text-gray-900">
+                      {item.ticket_types?.name || "Kategori Tiket"}
+                    </h4>
+                    <p className="mt-0.5 text-xs text-gray-500">
+                      {item.quantity} Tiket &times; {formatPrice(item.unit_price)}
+                    </p>
+                  </div>
+                  <p className="text-base font-extrabold text-purple-900">
+                    {formatPrice(item.quantity * item.unit_price)}
+                  </p>
                 </div>
-              </div>
-            )}
-          </div>
-
-          {/* QR cepat */}
-          <div className="flex items-center gap-4 rounded-xl border border-pink-300 p-4">
-            <div className="flex h-[88px] w-[88px] shrink-0 items-center justify-center rounded-xl border border-purple-400">
-              {/* TODO: ganti dengan QR asli (mis. library qrcode.react) */}
-              <GradientIcon type="qrCode" size={64} color="#000000" />
-            </div>
-
-            <div className="min-w-0">
-              <p className="text-xs font-bold text-purple-800">
-                Gunakan QR Cepat untuk Membayar
-              </p>
-              <p className="mt-1 text-xs leading-relaxed text-purple-800">
-                Buka dompet digital atau aplikasi perbankan pilihan Anda untuk
-                memindai dan menyelesaikan transaksi secara instan.
-              </p>
-              <div className="mt-2 flex gap-2">
-                {methods.map((m) => (
-                  <span
-                    key={m.id}
-                    className="flex h-7 w-7 items-center justify-center rounded border border-pink-400"
-                  >
-                    <GradientIcon type={m.icon} size={16} />
-                  </span>
-                ))}
-              </div>
+              ))}
             </div>
           </div>
 
-          {/* Tombol */}
-          <div className="flex items-center gap-6 pt-2">
-            <button
-              type="button"
-              onClick={() => router.back()}
-              className="rounded-lg border border-purple-500 px-8 py-3 font-bold text-purple-800 transition hover:bg-purple-50"
-            >
-              Sebelumnya
-            </button>
-            <button
-              type="button"
-              onClick={handleFinish}
-              disabled={expired}
-              className="rounded-lg border border-purple-500 px-10 py-3 font-bold text-purple-800 transition hover:bg-purple-50 disabled:cursor-not-allowed disabled:border-gray-300 disabled:text-gray-400 disabled:hover:bg-transparent"
-            >
-              Selesai
-            </button>
+          {/* 2. INFORMASI PEMESAN */}
+          <div className="rounded-2xl border border-purple-100 bg-white p-6 shadow-sm">
+            <h3 className="flex items-center gap-2.5 text-base font-bold text-gray-900">
+              <GradientIcon type="users" size={20} />
+              Informasi Data Pemesan
+            </h3>
+
+            <div className="mt-4 grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">
+              <div className="rounded-xl border border-gray-100 bg-gray-50/50 p-3.5">
+                <span className="text-xs text-gray-500">Nama Lengkap</span>
+                <p className="mt-1 font-semibold text-gray-900">
+                  {order.customer_name || "Customer CuanTix"}
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-gray-100 bg-gray-50/50 p-3.5">
+                <span className="text-xs text-gray-500">Alamat Email</span>
+                <p className="mt-1 font-semibold text-gray-900">
+                  {order.customer_email || "-"}
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-gray-100 bg-gray-50/50 p-3.5 sm:col-span-2">
+                <span className="text-xs text-gray-500">Nomor Telepon / WhatsApp</span>
+                <p className="mt-1 font-semibold text-gray-900">
+                  {order.customer_phone || "-"}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* 3. METODE PEMBAYARAN VIA MIDTRANS SNAP */}
+          <div className="rounded-2xl border border-purple-100 bg-white p-6 shadow-sm">
+            <h3 className="flex items-center gap-2.5 text-base font-bold text-gray-900">
+              <GradientIcon type="wallet" size={20} />
+              Metode Pembayaran (Midtrans Snap)
+            </h3>
+
+            <p className="mt-2 text-sm text-gray-600 leading-relaxed">
+              Pembayaran tiket CuanTix diproses secara instan dan aman melalui{" "}
+              <strong>Midtrans Payment Gateway</strong>. Seluruh opsi metode pembayaran
+              resmi berikut tersedia langsung saat Anda menekan tombol <strong>Bayar Sekarang</strong>:
+            </p>
+
+            <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="flex flex-col items-center justify-center rounded-xl border border-gray-100 bg-gray-50/70 p-3 text-center">
+                <span className="text-xs font-bold text-purple-900">Virtual Account</span>
+                <span className="mt-0.5 text-[11px] text-gray-500">BCA, Mandiri, BNI, BRI</span>
+              </div>
+              <div className="flex flex-col items-center justify-center rounded-xl border border-gray-100 bg-gray-50/70 p-3 text-center">
+                <span className="text-xs font-bold text-pink-600">QRIS / E-Wallet</span>
+                <span className="mt-0.5 text-[11px] text-gray-500">GoPay, ShopeePay, DANA</span>
+              </div>
+              <div className="flex flex-col items-center justify-center rounded-xl border border-gray-100 bg-gray-50/70 p-3 text-center">
+                <span className="text-xs font-bold text-blue-700">Kartu Kredit</span>
+                <span className="mt-0.5 text-[11px] text-gray-500">Visa, Mastercard, JCB</span>
+              </div>
+              <div className="flex flex-col items-center justify-center rounded-xl border border-gray-100 bg-gray-50/70 p-3 text-center">
+                <span className="text-xs font-bold text-emerald-700">Convenience Store</span>
+                <span className="mt-0.5 text-[11px] text-gray-500">Indomaret &amp; Alfamart</span>
+              </div>
+            </div>
+
+            <p className="mt-4 text-xs text-gray-500">
+              *Setelah pembayaran berhasil diverifikasi, e-tiket resmi beserta kode barcode akan langsung aktif dan diterbitkan secara instan.
+            </p>
           </div>
         </section>
 
-        {/* ================= KANAN: RINGKASAN + ID PEMESANAN ================= */}
+        {/* ================= KOLOM KANAN: RINGKASAN & TOMBOL BAYAR ================= */}
         <aside className="min-w-0 lg:sticky lg:top-6">
-          <div className="overflow-hidden rounded-lg border border-pink-300 bg-white">
-            <div className="border-b border-pink-300 px-5 py-5">
-              <h2 className="font-bold text-purple-800">{ticketName}</h2>
-              <p className="mt-2 text-sm">
-                Total ({qty} Tiket):{" "}
-                <span className="ml-1 text-pink-600">{formatPrice(total)}</span>
+          <div className="overflow-hidden rounded-2xl border border-pink-200 bg-white shadow-md">
+            {/* Header Ringkasan */}
+            <div className="border-b border-gray-100 px-6 py-5">
+              <h3 className="text-lg font-bold text-gray-900">
+                Ringkasan Pembayaran
+              </h3>
+              <p className="mt-1 text-xs text-gray-500">
+                Total {totalQty} tiket untuk {event?.title || "Konser"}
               </p>
             </div>
 
-            <div className="border-b border-pink-300 px-5 py-4 text-sm">
-              <p>Tanggal yang Dipilih:</p>
-              <p className="mt-2 text-purple-800">Sabtu, 10 Oktober 2026</p>
+            {/* Rincian Harga */}
+            <div className="space-y-3 px-6 py-5 text-sm">
+              <div className="flex justify-between text-gray-700">
+                <span>Subtotal Tiket</span>
+                <span className="font-semibold">{formatPrice(order.total_amount)}</span>
+              </div>
+              <div className="flex justify-between text-gray-700">
+                <span>Biaya Layanan &amp; Penanganan</span>
+                <span className="font-semibold text-emerald-600">GRATIS</span>
+              </div>
+              <div className="flex justify-between text-gray-700">
+                <span>Pajak Hiburan</span>
+                <span className="text-xs italic text-gray-500">Termasuk</span>
+              </div>
             </div>
 
-            <ul className="space-y-3 px-5 py-4 text-sm text-purple-800">
-              <li className="flex items-center gap-3">
-                <GradientIcon type="wallet" size={20} />
-                Pengembalian dana tidak diperbolehkan.
-              </li>
-              <li className="flex items-center gap-3">
-                <GradientIcon type="ticket" size={20} />
-                Konfirmasi Instan
-              </li>
-              <li className="flex items-center gap-3">
-                <GradientIcon type="calendar" size={20} />
-                Berlaku pada 10 Oktober 2026
-              </li>
-            </ul>
+            {/* Garis Gradasi Khas CuanTix */}
+            <div className="h-1.5 bg-gradient-to-r from-[#7C3AED] to-[#E91E8C]" />
 
-            <div className="h-2 bg-gradient-to-r from-purple-800 to-pink-500" />
+            {/* Total Pembayaran & Tombol Bayar */}
+            <div className="space-y-4 px-6 py-5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <span className="text-xs text-gray-500">Total Tagihan</span>
+                  <p className="text-2xl font-black text-purple-950">
+                    {formatPrice(order.total_amount)}
+                  </p>
+                </div>
+                <span className="rounded-lg bg-pink-50 px-2.5 py-1 text-xs font-bold text-pink-600">
+                  IDR
+                </span>
+              </div>
 
-            <div className="flex items-center justify-between gap-3 px-5 py-4 text-sm">
-              <span>Total Pembayaran:</span>
-              <span className="font-bold">{formatPrice(total)}</span>
-            </div>
-
-            {/* Stub tiket: ID pemesanan + barcode */}
-            <div className="relative bg-gradient-to-b from-purple-800 to-pink-500 px-6 pb-6 pt-5 text-center text-white">
-              <span
-                aria-hidden="true"
-                className="absolute -left-3 top-4 h-6 w-6 rounded-full border border-pink-300 bg-white"
-              />
-              <span
-                aria-hidden="true"
-                className="absolute -right-3 top-4 h-6 w-6 rounded-full border border-pink-300 bg-white"
-              />
-
-              <p className="text-sm font-bold">ID Pemesanan :</p>
-              <p className="mt-1 text-sm font-bold tracking-[0.3em]">
-                #{orderId || "----------"}
-              </p>
-
-              <div
-                aria-hidden="true"
-                className="mx-auto mt-4 flex h-24 items-stretch justify-center gap-[5px]"
+              {/* Tombol Utama Bayar Sekarang */}
+              <button
+                type="button"
+                onClick={handlePayNow}
+                disabled={isPaying || isExpired || order.status !== "pending"}
+                className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl py-3.5 text-base font-extrabold text-white shadow-md transition-all duration-200 hover:opacity-95 hover:shadow-lg active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-gray-300 disabled:opacity-60 disabled:shadow-none"
+                style={{
+                  background:
+                    isPaying || isExpired || order.status !== "pending"
+                      ? "#9CA3AF"
+                      : "linear-gradient(90deg, #7C3AED 0%, #E91E8C 100%)",
+                }}
               >
-                {barcodeBars.map((w, i) => (
-                  <span key={i} className="bg-white" style={{ width: w }} />
-                ))}
+                {isPaying ? (
+                  <>
+                    <svg
+                      className="h-5 w-5 animate-spin text-white"
+                      xmlns="http://www.w3.org/2000/svg"
+                      fill="none"
+                      viewBox="0 0 24 24"
+                    >
+                      <circle
+                        className="opacity-25"
+                        cx="12"
+                        cy="12"
+                        r="10"
+                        stroke="currentColor"
+                        strokeWidth="4"
+                      />
+                      <path
+                        className="opacity-75"
+                        fill="currentColor"
+                        d="M4 12a8 8 0 018-8v8H4z"
+                      />
+                    </svg>
+                    <span>Membuka Midtrans Snap...</span>
+                  </>
+                ) : isExpired ? (
+                  <span>Waktu Pembayaran Habis</span>
+                ) : (
+                  <span>Bayar Sekarang</span>
+                )}
+              </button>
+
+              {/* Jaminan Keamanan */}
+              <div className="flex items-center justify-center gap-2 pt-1 text-center text-xs text-gray-500">
+                <GradientIcon type="checkCircle" size={15} />
+                <span>Transaksi dienkripsi 256-bit aman oleh Midtrans</span>
               </div>
             </div>
           </div>

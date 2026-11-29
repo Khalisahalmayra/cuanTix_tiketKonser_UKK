@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import HomeNavbar from "@/components/navbar/HomeNavbar";
 import GradientIcon from "@/components/icon/GradientIcon";
@@ -8,23 +8,8 @@ import EventBanner from "@/components/banner/EventBanner";
 import PaymentTimerBar from "@/components/payment/PaymentTimerBar";
 import { usePaymentTimer } from "@/hooks/usePaymentTimer";
 
-// Harga per kategori (samakan dengan data di halaman checkout)
-const prices: Record<string, number> = {
-  "DIAMOND SPOT A": 6000000,
-  "DIAMOND SPOT B": 6000000,
-  VIP: 2500000,
-  "PLATINUM A": 1800000,
-  "PLATINUM B": 1800000,
-  "GOLD A": 1500000,
-  "GOLD B": 1500000,
-  "SILVER A": 1200000,
-  "SILVER B": 1200000,
-  "BRONZE A": 1000000,
-  "BRONZE B": 1000000,
-  FESTIVAL: 750000,
-};
-
-const formatPrice = (price: number) => "Rp" + price.toLocaleString("id-ID");
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
+const FALLBACK_IMAGE = "/image/snada-event.png";
 
 type FormState = {
   firstName: string;
@@ -58,7 +43,7 @@ const initialForm: FormState = {
   agreeData: false,
 };
 
-type Errors = Partial<Record<keyof FormState | "dob", string>>;
+type Errors = Partial<Record<keyof FormState | "dob" | "submit", string>>;
 
 const inputClass =
   "h-[52px] w-full rounded-md border border-pink-400 bg-white px-4 text-base outline-none transition focus:border-purple-600 focus:ring-2 focus:ring-purple-200";
@@ -70,25 +55,135 @@ function ErrorText({ message }: { message?: string }) {
   return <p className="mt-1 text-sm text-red-600">{message}</p>;
 }
 
-function PembayaranContent() {
+const formatPrice = (price: number) => "Rp" + price.toLocaleString("id-ID");
+
+type TicketType = {
+  id: string | number;
+  name: string;
+  price: number;
+  available?: number;
+};
+
+type EventDetail = {
+  id: string | number;
+  slug: string;
+  title: string;
+  image: string | null;
+  poster: string | null;
+  city: string;
+  venue: string;
+  date: string;
+  category: string;
+  tickets?: TicketType[];
+  ticket_types?: TicketType[];
+};
+
+function formatEventDate(iso?: string): string {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "-";
+  return new Intl.DateTimeFormat("id-ID", {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "Asia/Jakarta",
+  }).format(d) + " WIB";
+}
+
+function InputDataPribadiContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
 
-  const ticketName = searchParams.get("ticket") ?? "DIAMOND SPOT A";
+  const eventSlug = searchParams.get("event") ?? "";
+  const eventIdParam = searchParams.get("eventId");
+  const ticketIdParam = searchParams.get("ticketId");
+  const ticketNameParam = searchParams.get("ticket") ?? "Tiket Konser";
   const qty = Math.max(1, Number(searchParams.get("qty")) || 1);
-  const price = prices[ticketName] ?? 0;
-  const total = price * qty;
 
+  const [event, setEvent] = useState<EventDetail | null>(null);
+  const [ticketPrice, setTicketPrice] = useState<number>(0);
   const [form, setForm] = useState<FormState>(initialForm);
   const [errors, setErrors] = useState<Errors>({});
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [authChecked, setAuthChecked] = useState<boolean>(false);
+  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(false);
 
-  // ================= COUNTDOWN (lanjutan dari checkout) =================
+  // ================= COUNTDOWN TIMER =================
   const secondsLeft = usePaymentTimer();
   const expired = secondsLeft === 0;
 
+  // 1. Ambil info user yang sedang login untuk auto-fill
+  useEffect(() => {
+    async function checkAuth() {
+      try {
+        const res = await fetch(`${API_URL}/api/auth/me`, {
+          credentials: "include",
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.user) {
+            setIsLoggedIn(true);
+            const fullName = data.user.name || "";
+            const parts = fullName.trim().split(" ");
+            const first = parts[0] || "";
+            const last = parts.slice(1).join(" ") || "";
+
+            setForm((prev) => ({
+              ...prev,
+              firstName: prev.firstName || first,
+              lastName: prev.lastName || last,
+              email: prev.email || data.user.email || "",
+              phone: prev.phone || (data.user.phone ? data.user.phone.replace(/^\+62|^0/, "") : ""),
+            }));
+          }
+        }
+      } catch {
+        // user belum login atau backend offline
+      } finally {
+        setAuthChecked(true);
+      }
+    }
+
+    checkAuth();
+  }, []);
+
+  // 2. Ambil data event dari backend
+  useEffect(() => {
+    if (!eventSlug) return;
+    let cancelled = false;
+
+    fetch(`${API_URL}/api/events/${encodeURIComponent(eventSlug)}`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: EventDetail | null) => {
+        if (cancelled || !data) return;
+        setEvent(data);
+
+        const allTickets = data.tickets || data.ticket_types || [];
+        const found =
+          allTickets.find((t) => String(t.id) === ticketIdParam) ||
+          allTickets.find(
+            (t) => t.name.toLowerCase() === ticketNameParam.toLowerCase()
+          );
+
+        if (found) {
+          setTicketPrice(Number(found.price) || 0);
+        }
+      })
+      .catch((err) => {
+        console.error("Gagal memuat event:", err);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [eventSlug, ticketIdParam, ticketNameParam]);
+
   const update = <K extends keyof FormState>(key: K, value: FormState[K]) => {
     setForm((prev) => ({ ...prev, [key]: value }));
-    setErrors((prev) => ({ ...prev, [key]: undefined, dob: undefined }));
+    setErrors((prev) => ({ ...prev, [key]: undefined, dob: undefined, submit: undefined }));
   };
 
   const onlyDigits = (value: string) => value.replace(/\D/g, "");
@@ -134,18 +229,85 @@ function PembayaranContent() {
     return e;
   };
 
-  const handleNext = () => {
-    if (expired) return;
+  const handleNext = async () => {
+    if (expired || isSubmitting) return;
 
     const e = validate();
     setErrors(e);
     if (Object.keys(e).length > 0) return;
 
-    // TODO: simpan data pemesan (state global / API)
-    router.push(
-      `/pembayaran?ticket=${encodeURIComponent(ticketName)}&qty=${qty}`
-    );
+    setIsSubmitting(true);
+    setErrors({});
+
+    try {
+      const targetEventId = event?.id || eventIdParam;
+      const targetTicketId = ticketIdParam;
+
+      if (!targetEventId || !targetTicketId) {
+        throw new Error("Data event atau jenis tiket tidak valid. Silakan ulangi pemesanan.");
+      }
+
+      const payload = {
+        event_id: Number(targetEventId),
+        items: [
+          {
+            ticket_type_id: Number(targetTicketId),
+            quantity: qty,
+          },
+        ],
+        customer_details: {
+          name: `${form.firstName.trim()} ${form.lastName.trim()}`,
+          email: form.email.trim(),
+          phone: `${form.countryCode}${form.phone.trim()}`,
+          id_card: form.idNumber.trim(),
+        },
+      };
+
+      const res = await fetch(`${API_URL}/api/orders`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        credentials: "include",
+        body: JSON.stringify(payload),
+      });
+
+      const data = await res.json();
+
+      if (res.status === 401) {
+        // User belum login -> simpan state dan arahkan ke login
+        const returnUrl = `/input-data-pribadi?event=${encodeURIComponent(eventSlug)}&eventId=${targetEventId}&ticketId=${targetTicketId}&ticket=${encodeURIComponent(ticketNameParam)}&qty=${qty}`;
+        router.push(`/auth/login?redirect=${encodeURIComponent(returnUrl)}`);
+        return;
+      }
+
+      if (!res.ok) {
+        throw new Error(data.message || "Gagal membuat pesanan.");
+      }
+
+      const orderCode = data.order?.order_code;
+      if (!orderCode) {
+        throw new Error("Nomor pesanan tidak diterima dari server.");
+      }
+
+      // Berhasil dibuat -> arahkan ke halaman pembayaran dengan orderCode nyata
+      router.push(`/pembayaran?orderCode=${encodeURIComponent(orderCode)}`);
+    } catch (err: unknown) {
+      if (err instanceof Error) {
+        setErrors({ submit: err.message });
+      } else {
+        setErrors({ submit: "Terjadi kesalahan saat memproses pesanan." });
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
   };
+
+  const bannerImg = event?.image || event?.poster || FALLBACK_IMAGE;
+  const eventTitle = event?.title || "Detail Pemesanan Tiket";
+  const lokasi = event ? [event.venue, event.city].filter(Boolean).join(", ") : "Venue Konser";
+  const tanggal = formatEventDate(event?.date);
+  const total = ticketPrice * qty;
 
   return (
     <main className="min-h-screen bg-white text-black">
@@ -154,12 +316,12 @@ function PembayaranContent() {
 
       {/* ================= BANNER EVENT ================= */}
       <EventBanner
-        image="/image/snada-event.png"
-        title="Snada Indonesia - 2026"
-        location="Istora Senayan, Jakarta Pusat"
-        date="Sabtu, 10 October 2026 - 22.00 WIB"
-        price="Rp750.000"
-        category="Konser Musik Pop"
+        image={bannerImg}
+        title={eventTitle}
+        location={lokasi}
+        date={tanggal}
+        price={formatPrice(ticketPrice)}
+        category={event?.category || "Konser Musik"}
       />
 
       {/* ================= TIMER ================= */}
@@ -169,6 +331,37 @@ function PembayaranContent() {
       <div className="mx-auto grid max-w-[1450px] grid-cols-1 items-start gap-8 px-5 py-8 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] lg:gap-10 lg:px-10">
         {/* ================= FORM ================= */}
         <section className="min-w-0 space-y-6">
+          {/* Status Login Alert */}
+          {authChecked && !isLoggedIn && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-800">
+              <p className="font-bold">Perhatian: Anda belum masuk (login)</p>
+              <p className="mt-1">
+                Silakan{" "}
+                <button
+                  type="button"
+                  onClick={() =>
+                    router.push(
+                      `/auth/login?redirect=${encodeURIComponent(
+                        window.location.pathname + window.location.search
+                      )}`
+                    )
+                  }
+                  className="font-bold underline hover:text-amber-900"
+                >
+                  masuk ke akun CuanTix
+                </button>{" "}
+                agar e-tiket tersimpan aman pada akun Anda saat pembayaran berhasil.
+              </p>
+            </div>
+          )}
+
+          {errors.submit && (
+            <div className="rounded-xl border border-red-300 bg-red-50 p-4 text-sm text-red-700">
+              <p className="font-bold">Gagal Membuat Pesanan</p>
+              <p className="mt-1">{errors.submit}</p>
+            </div>
+          )}
+
           {/* Nama Depan */}
           <div>
             <label htmlFor="firstName" className={labelClass}>
@@ -224,7 +417,6 @@ function PembayaranContent() {
             </label>
             <div className="flex gap-2">
               <div className="relative w-[110px] shrink-0">
-                {/* Bendera Indonesia */}
                 <span
                   aria-hidden="true"
                   className="pointer-events-none absolute left-3 top-1/2 h-4 w-5 -translate-y-1/2 overflow-hidden rounded-full border border-gray-200"
@@ -239,10 +431,10 @@ function PembayaranContent() {
                   onChange={(e) => update("countryCode", e.target.value)}
                   className="h-[52px] w-full cursor-pointer appearance-none rounded-md border border-pink-400 bg-white pl-11 pr-8 text-base outline-none transition focus:border-purple-600 focus:ring-2 focus:ring-purple-200"
                 >
-                  <option value="+62">+62</option>
-                  <option value="+60">+60</option>
-                  <option value="+65">+65</option>
-                  <option value="+1">+1</option>
+                  <option value="+62">+62 (ID)</option>
+                  <option value="+60">+60 (MY)</option>
+                  <option value="+65">+65 (SG)</option>
+                  <option value="+1">+1 (US)</option>
                 </select>
 
                 <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2">
@@ -407,7 +599,7 @@ function PembayaranContent() {
             </div>
           </div>
 
-          {/* Tombol */}
+          {/* Tombol Navigasi */}
           <div className="flex items-center gap-6 pt-4">
             <button
               type="button"
@@ -420,33 +612,67 @@ function PembayaranContent() {
             <button
               type="button"
               onClick={handleNext}
-              disabled={expired}
-              className="rounded-lg border border-purple-500 px-8 py-3 font-bold text-purple-800 transition hover:bg-purple-50 disabled:cursor-not-allowed disabled:border-gray-300 disabled:text-gray-400 disabled:hover:bg-transparent"
+              disabled={expired || isSubmitting}
+              className="flex items-center gap-2 rounded-lg border border-purple-500 bg-purple-600 px-8 py-3 font-bold text-white transition hover:bg-purple-700 disabled:cursor-not-allowed disabled:border-gray-300 disabled:bg-gray-300 disabled:text-gray-500"
             >
-              Selanjutnya
+              {isSubmitting ? (
+                <>
+                  <svg
+                    className="h-4 w-4 animate-spin text-white"
+                    xmlns="http://www.w3.org/2000/svg"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                  >
+                    <circle
+                      className="opacity-25"
+                      cx="12"
+                      cy="12"
+                      r="10"
+                      stroke="currentColor"
+                      strokeWidth="4"
+                    />
+                    <path
+                      className="opacity-75"
+                      fill="currentColor"
+                      d="M4 12a8 8 0 018-8v8H4z"
+                    />
+                  </svg>
+                  <span>Memproses Pesanan...</span>
+                </>
+              ) : (
+                <span>Lanjut ke Pembayaran</span>
+              )}
             </button>
           </div>
         </section>
 
         {/* ================= RINGKASAN PESANAN ================= */}
         <aside className="min-w-0 lg:sticky lg:top-6">
-          <div className="overflow-hidden rounded-lg border border-pink-300 bg-white">
+          <div className="overflow-hidden rounded-xl border border-pink-300 bg-white shadow-sm">
             {/* Nama tiket + total */}
             <div className="border-b border-pink-300 px-5 py-5">
-              <h2 className="font-bold text-purple-800">{ticketName}</h2>
-              <p className="mt-2 text-sm">
-                Total ({qty} Tiket):{" "}
-                <span className="ml-1 text-pink-600">{formatPrice(total)}</span>
+              <h2 className="font-bold text-purple-800">{ticketNameParam}</h2>
+              <p className="mt-2 text-sm text-gray-700">
+                Jumlah: <span className="font-semibold text-gray-900">{qty} Tiket</span>
+              </p>
+              <p className="mt-1 text-sm text-gray-700">
+                Harga per Tiket:{" "}
+                <span className="font-semibold text-gray-900">
+                  {formatPrice(ticketPrice)}
+                </span>
               </p>
             </div>
 
-            {/* Tanggal */}
+            {/* Tanggal & Lokasi */}
             <div className="border-b border-pink-300 px-5 py-4 text-sm">
-              <p>Tanggal yang Dipilih:</p>
-              <p className="mt-2 text-purple-800">Sabtu, 10 Oktober 2026</p>
+              <p className="text-xs font-semibold uppercase tracking-wider text-gray-500">
+                Waktu &amp; Lokasi Acara:
+              </p>
+              <p className="mt-1 font-bold text-purple-900">{tanggal}</p>
+              <p className="mt-1 text-gray-600">{lokasi}</p>
             </div>
 
-            {/* Info */}
+            {/* Info Kebijakan */}
             <ul className="space-y-3 px-5 py-4 text-sm text-purple-800">
               <li className="flex items-center gap-3">
                 <GradientIcon type="wallet" size={20} />
@@ -454,21 +680,23 @@ function PembayaranContent() {
               </li>
               <li className="flex items-center gap-3">
                 <GradientIcon type="ticket" size={20} />
-                Konfirmasi Instan
+                Konfirmasi Instan via Midtrans Snap
               </li>
               <li className="flex items-center gap-3">
                 <GradientIcon type="calendar" size={20} />
-                Berlaku pada 10 Oktober 2026
+                Berlaku pada tanggal pelaksanaan acara
               </li>
             </ul>
 
-            {/* Garis gradasi */}
+            {/* Garis gradasi CuanTix */}
             <div className="h-2 bg-gradient-to-r from-purple-800 to-pink-500" />
 
             {/* Total pembayaran */}
-            <div className="flex items-center justify-between gap-3 px-5 py-4 text-sm">
-              <span>Total Pembayaran:</span>
-              <span className="font-bold">{formatPrice(total)}</span>
+            <div className="flex items-center justify-between gap-3 px-5 py-4 text-base">
+              <span className="font-semibold text-gray-800">Total Pembayaran:</span>
+              <span className="font-extrabold text-purple-900">
+                {formatPrice(total)}
+              </span>
             </div>
           </div>
         </aside>
@@ -477,11 +705,10 @@ function PembayaranContent() {
   );
 }
 
-export default function PembayaranPage() {
-  // useSearchParams di App Router harus dibungkus Suspense
+export default function InputDataPribadiPage() {
   return (
     <Suspense fallback={null}>
-      <PembayaranContent />
+      <InputDataPribadiContent />
     </Suspense>
   );
 }

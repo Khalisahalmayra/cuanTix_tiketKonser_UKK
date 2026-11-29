@@ -55,6 +55,8 @@ app.use("/api/auth", authRoutes);
 app.use("/api/events", eventRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/orders", orderRoutes);
+// Alias untuk webhook notifikasi Midtrans jika diatur di /api/payment/notification
+app.use("/api/payment", orderRoutes);
 app.use("/api/event-submissions", eventSubmissionRoutes);
 app.use("/api/petugas", petugasRoutes);
 
