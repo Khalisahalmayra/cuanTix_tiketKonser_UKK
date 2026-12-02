@@ -9,11 +9,10 @@ import HeroBanner from "@/components/banner/HeroBanner";
 import CategoryList from "@/components/category/CategoryList";
 import EventCard from "@/components/cards/EventCard";
 import GradientIcon from "@/components/icon/GradientIcon";
-import UpcomingEventCard, {
-  UPCOMING_EVENTS,
-} from "@/components/cards/UpcomingEventCard";
-
+import UpcomingEventCard from "@/components/cards/UpcomingEventCard";
+import Link from "next/link";
 import { fetchEvents, type Event } from "@/data/events";
+import { useSearchParams } from "next/navigation";
 
 const SEARCH_BORDER_GRADIENT =
   "linear-gradient(90deg, #7C3AED 0%, #E91E8C 100%)";
@@ -31,59 +30,115 @@ export default function HomePage() {
       .finally(() => setLoading(false));
   }, []);
 
-  const filtered = events.filter(
-    (e) => activeCategory === "Semua" || e.category === activeCategory
+  const searchParams = useSearchParams();
+
+  const activeCity = searchParams.get("city") || "Semua Lokasi";
+
+  const filtered = events.filter((event) => {
+  const matchCategory =
+    activeCategory === "Semua" ||
+    event.category?.toLowerCase() === activeCategory.toLowerCase();
+
+  const matchCity =
+    activeCity === "Semua Lokasi" ||
+    event.location?.toLowerCase().includes(activeCity.toLowerCase()) ||
+    event.venue?.toLowerCase().includes(activeCity.toLowerCase());
+
+  return matchCategory && matchCity;
+});
+
+  const konserTerlaris = [...filtered].sort(
+  (a, b) => b.soldCount - a.soldCount
+);
+
+  const konserTerbaru = [...filtered].sort(
+    (a, b) =>
+      +new Date(b.createdAt) - +new Date(a.createdAt)
   );
 
-  const konserTerlaris = [...filtered]
-    .sort((a, b) => b.soldCount - a.soldCount)
-    .slice(0, 8);
+  const upcomingEvents = [...events]
+  .filter((event) => {
+    const eventDate = new Date(event.date);
 
-  const konserTerbaru = [...filtered]
-    .sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt))
-    .slice(0, 8);
+    return (
+      !Number.isNaN(eventDate.getTime()) &&
+      eventDate.getTime() > Date.now()
+    );
+  })
+  .sort(
+    (a, b) =>
+      new Date(a.date).getTime() - new Date(b.date).getTime()
+  );
 
   const handleRemind = (eventTitle: string) => {
     alert(`Pengingat untuk ${eventTitle} belum tersedia.`);
   };
 
-  const renderGrid = (list: Event[]) => {
-    if (loading) {
-      return <p className="text-sm text-gray-500">Memuat event...</p>;
-    }
-    if (error) {
-      return <p className="text-sm text-red-500">{error}</p>;
-    }
-    if (list.length === 0) {
-      return (
-        <p className="text-sm text-gray-500">
-          Belum ada event untuk kategori ini.
-        </p>
-      );
-    }
-    return (
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-5 lg:grid-cols-4">
-        {list.map((event) => (
-          <EventCard key={event.id} event={event} />
-        ))}
-      </div>
-    );
-  };
+const renderGrid = (list: Event[]) => {
+  if (loading) {
+    return <p className="text-sm text-gray-500">Memuat event...</p>;
+  }
 
-  const LihatSemuaButton = () => (
-    <button
-      type="button"
-      className="shrink-0 rounded-[10px] px-5 py-2 text-xs font-semibold text-gray-900 transition-all duration-200 hover:bg-[#F3EBFF]"
-      style={{
-        border: "1.5px solid transparent",
-        backgroundImage: `linear-gradient(white, white), ${SEARCH_BORDER_GRADIENT}`,
-        backgroundOrigin: "border-box",
-        backgroundClip: "padding-box, border-box",
-      }}
+  if (error) {
+    return <p className="text-sm text-red-500">{error}</p>;
+  }
+
+  if (list.length === 0) {
+    return (
+      <p className="text-sm text-gray-500">
+        Belum ada event untuk kategori ini.
+      </p>
+    );
+  }
+
+  return (
+    <div
+      className="
+        flex gap-3 sm:gap-5
+        overflow-x-auto
+        overflow-y-hidden
+        pb-4
+        scroll-smooth
+        snap-x snap-mandatory
+        cursor-grab active:cursor-grabbing
+      "
     >
-      Lihat Semua
-    </button>
+      {list.map((event) => (
+        <div
+          key={event.id}
+          className="
+            w-[calc((100%-12px)/2)]
+            sm:w-[calc((100%-40px)/3)]
+            lg:w-[calc((100%-60px)/4)]
+            shrink-0
+            snap-start
+          "
+        >
+          <EventCard event={event} />
+        </div>
+      ))}
+    </div>
   );
+};
+
+  const LihatSemuaButton = ({
+  href,
+}: {
+  href: string;
+}) => (
+  <Link
+    href={`${href}?category=${encodeURIComponent(activeCategory)}`}
+    className="shrink-0 rounded-[10px] px-5 py-2 text-xs font-semibold text-gray-900 transition-all duration-200 hover:bg-[#F3EBFF]"
+    style={{
+      border: "1.5px solid transparent",
+      backgroundImage: `linear-gradient(white, white), ${SEARCH_BORDER_GRADIENT}`,
+      backgroundOrigin: "border-box",
+      backgroundClip: "padding-box, border-box",
+    }}
+  >
+    Lihat Semua
+  </Link>
+);
 
   return (
     <AuthGuard>
@@ -109,7 +164,7 @@ export default function HomePage() {
                 Konser yang sedang populer dan banyak diminati.
               </p>
             </div>
-            <LihatSemuaButton />
+            <LihatSemuaButton href="/events/terlaris" />
           </div>
           {renderGrid(konserTerlaris)}
         </section>
@@ -126,7 +181,7 @@ export default function HomePage() {
                 Temukan event konser terbaru untukmu.
               </p>
             </div>
-            <LihatSemuaButton />
+            <LihatSemuaButton href="/events/terbaru" />
           </div>
           {renderGrid(konserTerbaru)}
         </section>
@@ -144,7 +199,7 @@ export default function HomePage() {
             />
           </div>
         </section>
-
+      
         {/* Akan Segera Datang */}
         <section className="w-full px-5 pb-16 pt-10 sm:px-8 lg:px-16">
           <div className="mb-5 flex items-center justify-between gap-3">
@@ -154,18 +209,46 @@ export default function HomePage() {
                 Akan Segera Datang
               </h2>
             </div>
-            <LihatSemuaButton />
+
+            <LihatSemuaButton href="/events/akan-datang" />
           </div>
 
-          <div className="flex flex-col gap-6">
-            {UPCOMING_EVENTS.map((event, index) => (
-              <UpcomingEventCard
-                key={`${event.title}-${event.day}-${index}`}
-                event={event}
-                onRemind={() => handleRemind(event.title)}
-              />
-            ))}
-          </div>
+          {loading ? (
+            <p className="text-sm text-gray-500">Memuat event...</p>
+          ) : error ? (
+            <p className="text-sm text-red-500">{error}</p>
+          ) : upcomingEvents.length === 0 ? (
+            <p className="text-sm text-gray-500">
+              Belum ada event yang akan datang.
+            </p>
+          ) : (
+            <div className="flex flex-col gap-6">
+              {upcomingEvents.slice(0, 4).map((event) => {
+                const eventDate = new Date(event.date);
+
+                return (
+                  <UpcomingEventCard
+                    key={event.id}
+                    event={{
+                      image: event.image,
+                      location: event.location,
+                      title: event.title,
+                      organizer: event.organizer,
+                      price: event.price,
+                      tickets: event.tickets,
+                      month: new Intl.DateTimeFormat("id-ID", {
+                        month: "short",
+                      }).format(eventDate),
+                      day: new Intl.DateTimeFormat("id-ID", {
+                        day: "2-digit",
+                      }).format(eventDate),
+                    }}
+                    onRemind={() => handleRemind(event.title)}
+                  />
+                );
+              })}
+            </div>
+          )}
         </section>
       </main>
     </AuthGuard>

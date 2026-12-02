@@ -1,7 +1,8 @@
+
 "use client";
 
 import React, { useState, useRef, useEffect, RefObject } from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import SearchBar from "@/components/search/SearchBar";
 import GradientIcon from "@/components/icon/GradientIcon";
 import ChatWidget, { OPEN_CHAT_EVENT } from "@/components/chat/ChatWidget";
@@ -37,14 +38,12 @@ const KOTA_LIST: string[] = [
 
 type GroupedKota = Record<string, string[]>;
 
-// Data user yang sedang login (ganti dengan data dari auth/session kamu)
 type UserInfo = {
   nama: string;
-  tipe: string; // contoh: "Personal"
+  tipe: string;
   foto?: string;
 };
 
-// Route tujuan (sesuaikan dengan struktur folder app/ kamu)
 const ROUTES = {
   buatEvent: "/buat-event",
   profil: "/akun/profile",
@@ -59,30 +58,23 @@ const ROUTES = {
   wishlist: "/akun/wishlist",
 } as const;
 
-// Kontak pusat bantuan (ganti dengan kontak asli)
-// Nomor WhatsApp pakai format internasional tanpa "+" dan tanpa "0" di depan
-// (contoh: 0812-3456-7890 -> 6281234567890)
 const CONTACT_WA_NUMBER = "6285220289837";
 const CONTACT_EMAIL = "pumpkindspie@gmail.com";
 
-// Link chat WhatsApp dengan pesan awal yang sudah terisi
 function buildWhatsAppLink(nama: string): string {
   const text = `Halo Cuantix, saya ${nama}. Saya butuh bantuan terkait pemesanan tiket.`;
   return `https://wa.me/${CONTACT_WA_NUMBER}?text=${encodeURIComponent(text)}`;
 }
 
-// Link email dengan subjek dan isi awal yang sudah terisi
 function buildEmailLink(nama: string): string {
   const subject = "Bantuan Cuantix";
   const body = `Halo tim Cuantix,\n\nNama: ${nama}\nKendala: \n\nTerima kasih.`;
   return `mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
 }
 
-// Gradasi ungu -> pink (tombol Akun, sama seperti navbar landing)
-const SEARCH_BORDER_GRADIENT = "linear-gradient(90deg,#7C3AED 0%,#E91E8C 100%)";
+const SEARCH_BORDER_GRADIENT =
+  "linear-gradient(90deg,#7C3AED 0%,#E91E8C 100%)";
 
-// Gaya tombol pill (bulat penuh, garis tipis abu-abu) sama seperti navbar landing.
-// Garis dan teks berubah ungu saat tombol aktif atau di-hover.
 function pillClass(active: boolean): string {
   return `flex h-[44px] items-center gap-2 rounded-full border px-4 text-xs font-semibold transition-all duration-200 cursor-pointer sm:text-sm ${
     active
@@ -94,11 +86,13 @@ function pillClass(active: boolean): string {
 function groupByLetter(list: string[]): GroupedKota {
   const sorted = [...list].sort((a, b) => a.localeCompare(b));
   const groups: GroupedKota = {};
+
   for (const kota of sorted) {
     const letter = kota[0].toUpperCase();
     if (!groups[letter]) groups[letter] = [];
     groups[letter].push(kota);
   }
+
   return groups;
 }
 
@@ -108,8 +102,11 @@ function useOutsideClose<T extends HTMLElement>(
 ): void {
   useEffect(() => {
     function handle(e: MouseEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
+      if (ref.current && !ref.current.contains(e.target as Node)) {
+        onClose();
+      }
     }
+
     document.addEventListener("mousedown", handle);
     return () => document.removeEventListener("mousedown", handle);
   }, [ref, onClose]);
@@ -119,17 +116,29 @@ type MenuItemProps = {
   icon: React.ReactNode;
   label: string;
   onClick?: () => void;
-  href?: string; // kalau diisi, dibuka sebagai link eksternal di tab baru
+  href?: string;
   danger?: boolean;
 };
 
-function MenuItem({ icon, label, onClick, href, danger = false }: MenuItemProps) {
+function MenuItem({
+  icon,
+  label,
+  onClick,
+  href,
+  danger = false,
+}: MenuItemProps) {
   const className =
     "w-full flex items-center gap-3 px-2 py-2 rounded-lg text-left text-[13px] font-semibold hover:bg-[#F3EBFF] transition-colors";
-  const style = { color: danger ? "#E11D2E" : "#3B0F8C" };
+
+  const style = {
+    color: danger ? "#E11D2E" : "#3B0F8C",
+  };
+
   const content = (
     <>
-      <span className="w-6 h-6 flex items-center justify-center shrink-0">{icon}</span>
+      <span className="w-6 h-6 flex items-center justify-center shrink-0">
+        {icon}
+      </span>
       {label}
     </>
   );
@@ -149,7 +158,12 @@ function MenuItem({ icon, label, onClick, href, danger = false }: MenuItemProps)
   }
 
   return (
-    <button onClick={onClick} className={className} style={style}>
+    <button
+      type="button"
+      onClick={onClick}
+      className={className}
+      style={style}
+    >
       {content}
     </button>
   );
@@ -157,69 +171,91 @@ function MenuItem({ icon, label, onClick, href, danger = false }: MenuItemProps)
 
 export default function HomeNavbar() {
   const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
 
-  const [lokasiOpen, setLokasiOpen] = useState<boolean>(false);
-  const [lokasiQuery, setLokasiQuery] = useState<string>("");
-  const [selectedLokasi, setSelectedLokasi] = useState<string>("Semua Lokasi");
+  // Lokasi aktif diambil dari URL
+  const selectedLokasi = searchParams.get("city") || "Semua Lokasi";
+
+  const [lokasiOpen, setLokasiOpen] = useState(false);
+  const [lokasiQuery, setLokasiQuery] = useState("");
+
   const lokasiRef = useRef<HTMLDivElement>(null);
   useOutsideClose(lokasiRef, () => setLokasiOpen(false));
 
-  const [akunOpen, setAkunOpen] = useState<boolean>(false);
+  const [akunOpen, setAkunOpen] = useState(false);
   const akunRef = useRef<HTMLDivElement>(null);
   useOutsideClose(akunRef, () => setAkunOpen(false));
 
-  const [helpOpen, setHelpOpen] = useState<boolean>(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const helpRef = useRef<HTMLDivElement>(null);
   useOutsideClose(helpRef, () => setHelpOpen(false));
 
-  const [logoutOpen, setLogoutOpen] = useState<boolean>(false);
+  const [logoutOpen, setLogoutOpen] = useState(false);
 
-  // TODO: ganti dengan data user asli dari session/auth
   const [user, setUser] = useState<UserInfo>({
     nama: "Iput Cantik",
     tipe: "Personal",
   });
 
-useEffect(() => {
-  let active = true;
+  // Mengambil data user
+  useEffect(() => {
+    let active = true;
 
-  async function fetchUser() {
-    try {
-      const res = await fetch("http://localhost:4000/api/auth/me", {
-        method: "GET",
-        credentials: "include",
-      });
+    async function fetchUser() {
+      try {
+        const res = await fetch("http://localhost:4000/api/auth/me", {
+          method: "GET",
+          credentials: "include",
+        });
 
-      if (!res.ok) return;
+        if (!res.ok) return;
 
-      const data = await res.json();
+        const data = await res.json();
 
-      if (active && data.user) {
-        setUser((prev) => ({
-          ...prev,
-          nama: data.user.name || "Pengguna",
-          tipe: data.user.role === "admin" ? "Admin" : "Personal",
-        }));
+        if (active && data.user) {
+          setUser((prev) => ({
+            ...prev,
+            nama: data.user.name || "Pengguna",
+            tipe: data.user.role === "admin" ? "Admin" : "Personal",
+          }));
+        }
+      } catch (error) {
+        console.error("Gagal mengambil data pengguna:", error);
       }
-    } catch (error) {
-      console.error("Gagal mengambil data pengguna:", error);
     }
+
+    fetchUser();
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Memilih kota dan menyimpan filter ke URL
+  function handleSelectLokasi(kota: string) {
+    const params = new URLSearchParams(searchParams.toString());
+
+    if (kota === "Semua Lokasi") {
+      params.delete("city");
+    } else {
+      params.set("city", kota);
+    }
+
+    const query = params.toString();
+
+    router.push(query ? `${pathname}?${query}` : pathname);
+
+    setLokasiOpen(false);
+    setLokasiQuery("");
   }
 
-  fetchUser();
-
-  return () => {
-    active = false;
-  };
-}, []);
-
-  const filteredKota: string[] = KOTA_LIST.filter((k) =>
-    k.toLowerCase().includes(lokasiQuery.toLowerCase())
+  const filteredKota = KOTA_LIST.filter((kota) =>
+    kota.toLowerCase().includes(lokasiQuery.toLowerCase())
   );
-  const groupedKota: GroupedKota = groupByLetter(filteredKota);
 
-  // Menutup dropdown milik navbar ini.
-  // (Dropdown notifikasi dikelola sendiri oleh <NotificationBell />)
+  const groupedKota = groupByLetter(filteredKota);
+
   function closeAll(): void {
     setLokasiOpen(false);
     setAkunOpen(false);
@@ -231,31 +267,29 @@ useEffect(() => {
     router.push(path);
   }
 
-  // Klik "Keluar" -> tampilkan dialog konfirmasi dulu
   function handleLogout(): void {
     closeAll();
     setLogoutOpen(true);
   }
 
-  // Dipanggil setelah user menekan "Ya, Keluar" di dialog konfirmasi
-async function confirmLogout(): Promise<void> {
-  try {
-    const res = await fetch("http://localhost:4000/api/auth/logout", {
-      method: "POST",
-      credentials: "include",
-    });
+  async function confirmLogout(): Promise<void> {
+    try {
+      const res = await fetch("http://localhost:4000/api/auth/logout", {
+        method: "POST",
+        credentials: "include",
+      });
 
-    if (!res.ok) {
-      throw new Error("Logout gagal");
+      if (!res.ok) {
+        throw new Error("Logout gagal");
+      }
+
+      setLogoutOpen(false);
+      router.replace("/");
+    } catch (error) {
+      console.error("Gagal logout:", error);
+      alert("Tidak dapat melakukan logout. Silakan coba lagi.");
     }
-
-    setLogoutOpen(false);
-    router.replace("/");
-  } catch (error) {
-    console.error("Gagal logout:", error);
-    alert("Tidak dapat melakukan logout. Silakan coba lagi.");
   }
-}
 
   function openWebsiteChat(): void {
     closeAll();
@@ -263,8 +297,12 @@ async function confirmLogout(): Promise<void> {
   }
 
   return (
-    <div style={{ fontFamily: "'Poppins', 'Inter', sans-serif" }} className="relative z-40 w-full bg-white">
+    <div
+      style={{ fontFamily: "'Poppins', 'Inter', sans-serif" }}
+      className="relative z-40 w-full bg-white"
+    >
       <nav className="mx-auto flex h-[82px] md:h-[88px] max-w-[1320px] items-center justify-between gap-4 px-5 sm:px-8 md:px-10 lg:gap-8 lg:px-14 xl:px-16">
+
         {/* LOGO */}
         <div className="flex items-center shrink-0">
           <img
@@ -276,11 +314,12 @@ async function confirmLogout(): Promise<void> {
 
         {/* SEARCH */}
         <div className="mx-auto hidden max-w-[420px] flex-1 sm:block lg:max-w-[460px]">
-  <SearchBar />
-</div>
+          <SearchBar />
+        </div>
 
         {/* BUAT EVENT KAMU */}
         <button
+          type="button"
           onClick={() => router.push(ROUTES.buatEvent)}
           className={`shrink-0 ${pillClass(false)}`}
         >
@@ -291,6 +330,7 @@ async function confirmLogout(): Promise<void> {
         {/* LOKASI */}
         <div className="relative shrink-0" ref={lokasiRef}>
           <button
+            type="button"
             onClick={() => {
               const next = !lokasiOpen;
               closeAll();
@@ -304,11 +344,12 @@ async function confirmLogout(): Promise<void> {
 
           {lokasiOpen && (
             <div className="absolute right-0 mt-3 w-72 bg-white rounded-2xl shadow-2xl p-4 z-50 max-h-96 flex flex-col">
+              {/* SEARCH KOTA */}
               <div className="flex items-center gap-2 rounded-full border-2 border-[#7C3AED] px-4 py-2 mb-3 shrink-0">
                 <input
                   autoFocus
                   value={lokasiQuery}
-                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => setLokasiQuery(e.target.value)}
+                  onChange={(e) => setLokasiQuery(e.target.value)}
                   placeholder="Cari Nama Kota"
                   className="flex-1 outline-none bg-transparent text-sm text-[#6D28D9]"
                 />
@@ -316,34 +357,42 @@ async function confirmLogout(): Promise<void> {
               </div>
 
               <div className="overflow-y-auto pr-1">
+
+                {/* SEMUA LOKASI */}
                 <button
-                  onClick={() => {
-                    setSelectedLokasi("Semua Lokasi");
-                    setLokasiOpen(false);
-                    setLokasiQuery("");
-                  }}
-                  className="w-full text-left text-sm font-semibold py-1.5 px-1 rounded hover:bg-pink-50"
-                  style={{ color: "#E91E8C" }}
+                  type="button"
+                  onClick={() => handleSelectLokasi("Semua Lokasi")}
+                  className={`w-full text-left text-sm py-2 px-2 rounded-lg mb-1 ${
+                    selectedLokasi === "Semua Lokasi"
+                      ? "bg-purple-50 text-[#7C3AED] font-bold"
+                      : "text-gray-700 hover:bg-purple-50"
+                  }`}
                 >
                   Semua Lokasi
                 </button>
 
                 {Object.keys(groupedKota).length === 0 && (
-                  <p className="text-xs text-gray-400 px-1 py-2">Kota tidak ditemukan</p>
+                  <p className="text-xs text-gray-400 px-1 py-2">
+                    Kota tidak ditemukan
+                  </p>
                 )}
 
                 {Object.entries(groupedKota).map(([letter, kotas]) => (
                   <div key={letter} className="mb-2">
-                    <div className="text-xs font-bold text-gray-800 px-1 pt-1 pb-0.5">{letter}</div>
-                    {kotas.map((kota: string) => (
+                    <div className="text-xs font-bold text-gray-800 px-1 pt-1 pb-0.5">
+                      {letter}
+                    </div>
+
+                    {kotas.map((kota) => (
                       <button
                         key={kota}
-                        onClick={() => {
-                          setSelectedLokasi(kota);
-                          setLokasiOpen(false);
-                          setLokasiQuery("");
-                        }}
-                        className="w-full text-left text-sm text-gray-700 py-1.5 px-2 rounded hover:bg-purple-50"
+                        type="button"
+                        onClick={() => handleSelectLokasi(kota)}
+                        className={`w-full text-left text-sm py-1.5 px-2 rounded hover:bg-purple-50 ${
+                          selectedLokasi === kota
+                            ? "bg-purple-50 text-[#7C3AED] font-bold"
+                            : "text-gray-700"
+                        }`}
                       >
                         {kota}
                       </button>
@@ -355,12 +404,13 @@ async function confirmLogout(): Promise<void> {
           )}
         </div>
 
-        {/* NOTIFIKASI (dropdown, badge, dan daftar dikelola oleh NotificationBell) */}
+        {/* NOTIFIKASI */}
         <NotificationBell allHref={ROUTES.notifikasi} />
 
         {/* PUSAT BANTUAN */}
         <div className="relative shrink-0" ref={helpRef}>
           <button
+            type="button"
             onClick={() => {
               const next = !helpOpen;
               closeAll();
@@ -384,7 +434,9 @@ async function confirmLogout(): Promise<void> {
               className="absolute right-0 mt-3 w-[300px] max-w-[calc(100vw-2rem)] bg-white rounded-xl shadow-2xl z-50 overflow-hidden"
             >
               <div className="px-4 pt-4 pb-2">
-                <h4 className="text-[15px] font-bold text-gray-900">Pusat Bantuan</h4>
+                <h4 className="text-[15px] font-bold text-gray-900">
+                  Pusat Bantuan
+                </h4>
                 <p className="mt-1 text-xs text-gray-500">
                   Ada kendala? Kami siap membantu kamu.
                 </p>
@@ -426,6 +478,7 @@ async function confirmLogout(): Promise<void> {
 
               <div className="border-t border-gray-200 px-4 py-3 text-center">
                 <button
+                  type="button"
                   onClick={() => goTo(ROUTES.pusatBantuan)}
                   className="text-[13px] font-semibold transition-opacity hover:opacity-80"
                   style={{ color: "#E91E8C" }}
@@ -440,6 +493,7 @@ async function confirmLogout(): Promise<void> {
         {/* AKUN */}
         <div className="relative shrink-0" ref={akunRef}>
           <button
+            type="button"
             onClick={() => {
               const next = !akunOpen;
               closeAll();
@@ -459,9 +513,10 @@ async function confirmLogout(): Promise<void> {
               role="menu"
               className="absolute right-0 mt-3 w-[300px] max-w-[calc(100vw-2rem)] bg-white rounded-xl shadow-2xl z-50 overflow-hidden"
             >
-              {/* Kartu profil */}
+              {/* KARTU PROFIL */}
               <div className="p-3">
                 <button
+                  type="button"
                   onClick={() => goTo(ROUTES.profil)}
                   className="w-full flex items-center gap-3 rounded-xl bg-[#EDEDED] px-2.5 py-2.5 text-left hover:bg-[#E4E4E4] transition-colors"
                 >
@@ -476,8 +531,11 @@ async function confirmLogout(): Promise<void> {
                       <GradientIcon type="user" size={28} color="#ffffff" />
                     </span>
                   )}
+
                   <span className="flex-1 min-w-0">
-                    <span className="block text-[15px] text-gray-900 truncate">{user.nama}</span>
+                    <span className="block text-[15px] text-gray-900 truncate">
+                      {user.nama}
+                    </span>
                     <span
                       className="inline-block mt-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold"
                       style={{ background: "#FBD3E6", color: "#E91E8C" }}
@@ -485,13 +543,16 @@ async function confirmLogout(): Promise<void> {
                       {user.tipe}
                     </span>
                   </span>
+
                   <GradientIcon type="chevronRight" size={20} />
                 </button>
               </div>
 
-              {/* My Activity */}
+              {/* MY ACTIVITY */}
               <div className="px-4 pt-1 pb-2">
-                <h4 className="text-[15px] font-bold text-gray-900 mb-1">My Activity</h4>
+                <h4 className="text-[15px] font-bold text-gray-900 mb-1">
+                  My Activity
+                </h4>
                 <MenuItem
                   icon={<GradientIcon type="trending" size={20} />}
                   label="Riwayat Transaksi"
@@ -519,9 +580,11 @@ async function confirmLogout(): Promise<void> {
                 />
               </div>
 
-              {/* Pusat Bantuan */}
+              {/* PUSAT BANTUAN */}
               <div className="px-4 pt-2 pb-3">
-                <h4 className="text-[15px] font-bold text-gray-900 mb-1">Pusat Bantuan</h4>
+                <h4 className="text-[15px] font-bold text-gray-900 mb-1">
+                  Pusat Bantuan
+                </h4>
                 <MenuItem
                   icon={<GradientIcon type="settings" size={20} />}
                   label="Pengaturan Akun"
@@ -534,7 +597,7 @@ async function confirmLogout(): Promise<void> {
                 />
               </div>
 
-              {/* Keluar */}
+              {/* KELUAR */}
               <div className="border-t border-gray-300 px-4 py-3">
                 <MenuItem
                   icon={<GradientIcon type="logOut" size={20} />}
@@ -555,7 +618,7 @@ async function confirmLogout(): Promise<void> {
         onConfirm={confirmLogout}
       />
 
-      {/* CHAT WEBSITE (tombol mengambang di pojok kanan bawah) */}
+      {/* CHAT WEBSITE */}
       <ChatWidget />
     </div>
   );
