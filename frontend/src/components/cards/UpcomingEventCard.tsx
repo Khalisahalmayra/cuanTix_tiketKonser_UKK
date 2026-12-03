@@ -1,10 +1,11 @@
+
 "use client";
 
 import Image from "next/image";
 import { Bell, MapPin } from "lucide-react";
 
 export type UpcomingEvent = {
-  image: string;
+  image: string | null;
   location: string;
   title: string;
   organizer: string;
@@ -13,39 +14,6 @@ export type UpcomingEvent = {
   month: string;
   day: string;
 };
-
-export const UPCOMING_EVENTS: UpcomingEvent[] = [
-  {
-    image: "/image/snada-event.png",
-    location: "Jakarta",
-    title: "Senada Indonesia - 2026",
-    organizer: "Sucor Sekuritas & OPPAL",
-    price: "Rp 75.000 - 1.500.000",
-    tickets: "301 Tiket Tersedia",
-    month: "August",
-    day: "10",
-  },
-  {
-    image: "/image/snada-event.png",
-    location: "Jakarta",
-    title: "Senada Indonesia - 2026",
-    organizer: "Sucor Sekuritas & OPPAL",
-    price: "Rp 75.000 - 1.500.000",
-    tickets: "301 Tiket Tersedia",
-    month: "August",
-    day: "15",
-  },
-  {
-    image: "/image/snada-event.png",
-    location: "Jakarta",
-    title: "Senada Indonesia - 2026",
-    organizer: "Sucor Sekuritas & OPPAL",
-    price: "Rp 75.000 - 1.500.000",
-    tickets: "301 Tiket Tersedia",
-    month: "August",
-    day: "20",
-  },
-];
 
 type UpcomingEventCardProps = {
   event: UpcomingEvent;
@@ -73,13 +41,21 @@ export default function UpcomingEventCard({
 
           {/* GAMBAR */}
           <div className="relative h-14 w-24 sm:h-16 sm:w-28 md:w-32 shrink-0 overflow-hidden rounded-xl bg-gray-100">
-            <Image
-              src={event.image}
-              alt={event.title}
-              fill
-              sizes="(max-width: 640px) 96px, 128px"
-              className="object-cover object-center transition-transform duration-300 group-hover:scale-105"
-            />
+            {event.image ? (
+              <Image
+                src={event.image}
+                alt={event.title}
+                fill
+                sizes="(max-width: 640px) 96px, 128px"
+                className="object-cover object-center transition-transform duration-300 group-hover:scale-105"
+              />
+            ) : (
+              <div className="flex h-full w-full items-center justify-center">
+                <span className="text-[10px] text-gray-400">
+                  Tidak ada gambar
+                </span>
+              </div>
+            )}
           </div>
         </div>
 

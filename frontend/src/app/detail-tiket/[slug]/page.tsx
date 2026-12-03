@@ -41,7 +41,10 @@ type EventDetail = {
   tickets: TicketType[];
   denah?: string | null;
   seating_layout?: SeatingLayout | null;
-  terms?: string[] | null;
+  terms?: {
+  syarat: string[];
+  ketentuan: string[];
+} | string[] | null;
 };
 
 const tabs = [
@@ -280,19 +283,62 @@ useEffect(() => {
               Syarat & Ketentuan
             </h2>
 
-            {event.terms && event.terms.length > 0 ? (
-              <ul className="list-disc space-y-1 pl-6 text-[15px] leading-[1.65]">
-                {event.terms.map((term, i) => (
-                  <li key={i}>{term}</li>
-                ))}
-              </ul>
-            ) : (
-              <p className="text-[15px] leading-[1.65] text-gray-600">
-                Dengan membeli tiket {event.title}, Anda menyetujui syarat dan
-                ketentuan yang ditetapkan penyelenggara. Hubungi penyelenggara
-                atau Pusat Bantuan untuk informasi lebih lanjut.
-              </p>
-            )}
+            {(() => {
+              const terms = event.terms;
+
+              // Mendukung format baru dan data lama.
+              const syarat = Array.isArray(terms)
+                ? []
+                : terms?.syarat ?? [];
+
+              const ketentuan = Array.isArray(terms)
+                ? terms
+                : terms?.ketentuan ?? [];
+
+              return (
+                <div className="space-y-6 text-[15px] leading-[1.65]">
+                  {/* SYARAT */}
+                  <div>
+                    <h3 className="mb-3 font-semibold text-gray-900">
+                      Syarat
+                    </h3>
+
+                    {syarat.length > 0 ? (
+                      <ol className="list-decimal space-y-1 pl-6 text-gray-700">
+                        {syarat.map((item, index) => (
+                          <li key={index}>{item}</li>
+                        ))}
+                      </ol>
+                    ) : (
+                      <p className="text-gray-600">
+                        Belum ada syarat untuk event ini.
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="border-t border-gray-200" />
+
+                  {/* KETENTUAN */}
+                  <div>
+                    <h3 className="mb-3 font-semibold text-gray-900">
+                      Ketentuan
+                    </h3>
+
+                    {ketentuan.length > 0 ? (
+                      <ol className="list-decimal space-y-1 pl-6 text-gray-700">
+                        {ketentuan.map((item, index) => (
+                          <li key={index}>{item}</li>
+                        ))}
+                      </ol>
+                    ) : (
+                      <p className="text-gray-600">
+                        Belum ada ketentuan untuk event ini.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
           </section>
 
           {/* ================= LOKASI ================= */}

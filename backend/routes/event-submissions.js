@@ -2,8 +2,78 @@
 const express = require("express");
 const supabase = require("../config/database");
 const { verifyToken, requireAdmin } = require("../middleware/auth");
+const { sanitizeTerms } = require("../utils/terms");
+const multer = require("multer");
+const path = require("path");
+const crypto = require("crypto");
 
 const router = express.Router();
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: {
+    fileSize: 5 * 1024 * 1024,
+  },
+  fileFilter: (req, file, cb) => {
+    const allowedTypes = ["image/jpeg", "image/png", "image/webp"];
+
+    if (!allowedTypes.includes(file.mimetype)) {
+      return cb(new Error("Format gambar harus JPG, PNG, atau WEBP"));
+    }
+
+    cb(null, true);
+  },
+});
+
+// CUSTOMER: upload gambar poster/banner ke Supabase Storage
+router.post(
+  "/upload-image",
+  verifyToken,
+  upload.single("image"),
+  async (req, res) => {
+    try {
+      if (req.user.role !== "customer") {
+        return res.status(403).json({
+          message: "Hanya customer yang dapat mengunggah gambar",
+        });
+      }
+
+      if (!req.file) {
+        return res.status(400).json({
+          message: "File gambar wajib dipilih",
+        });
+      }
+
+      const extension = path.extname(req.file.originalname).toLowerCase();
+      const fileName = `${crypto.randomUUID()}${extension}`;
+      const filePath = `event-submissions/${req.user.id}/${fileName}`;
+
+      const { error: uploadError } = await supabase.storage
+        .from("event-images")
+        .upload(filePath, req.file.buffer, {
+          contentType: req.file.mimetype,
+          upsert: false,
+        });
+
+      if (uploadError) throw uploadError;
+
+      const { data } = supabase.storage
+        .from("event-images")
+        .getPublicUrl(filePath);
+
+      return res.status(201).json({
+        message: "Gambar berhasil diunggah",
+        url: data.publicUrl,
+      });
+    } catch (error) {
+      console.error("Upload event image error:", error.message);
+
+      return res.status(500).json({
+        message: error.message || "Gagal mengunggah gambar",
+      });
+    }
+  }
+);
 
 // CUSTOMER: mengirim pengajuan event
 router.post("/", verifyToken, async (req, res) => {
@@ -28,6 +98,7 @@ router.post("/", verifyToken, async (req, res) => {
       end_at,
       seating_layout,
       ticket_types,
+      syarat_ketentuan,
     } = req.body;
 
     if (!title || !start_at || !Array.isArray(ticket_types) || ticket_types.length === 0) {
@@ -51,14 +122,22 @@ router.post("/", verifyToken, async (req, res) => {
       });
     }
 
+    const { terms, error: termsError } = sanitizeTerms(syarat_ketentuan);
+
+    if (termsError) {
+      return res.status(400).json({
+        message: termsError,
+      });
+    }
+
     const { data: submission, error: submissionError } = await supabase
       .from("event_submissions")
       .insert({
         user_id: req.user.id,
         title,
         description,
-        poster_url,
-        banner_url,
+        poster_url: poster_url || null,
+        banner_url: banner_url || null,
         category_id: category_id || null,
         city,
         venue,
@@ -67,6 +146,7 @@ router.post("/", verifyToken, async (req, res) => {
         start_at,
         end_at: end_at || null,
         seating_layout: seating_layout || null,
+        syarat_ketentuan: terms,
         status: "pending_review",
       })
       .select()
@@ -103,6 +183,7 @@ router.post("/", verifyToken, async (req, res) => {
     });
   } catch (error) {
     console.error("Submit event error:", error.message);
+
     return res.status(500).json({
       message: "Gagal mengirim pengajuan event",
     });
@@ -129,13 +210,12 @@ router.get("/my", verifyToken, async (req, res) => {
     return res.json(data);
   } catch (error) {
     console.error("Get my submissions error:", error.message);
+
     return res.status(500).json({
       message: "Gagal mengambil pengajuan event",
     });
   }
 });
-
-
 
 // ADMIN: melihat semua pengajuan
 router.get("/", verifyToken, requireAdmin, async (req, res) => {
@@ -168,21 +248,18 @@ router.get("/", verifyToken, requireAdmin, async (req, res) => {
     return res.json(result);
   } catch (error) {
     console.error("Get submissions error:", error.message);
+
     return res.status(500).json({
       message: "Gagal mengambil daftar pengajuan",
     });
   }
 });
 
-
-
-
 // ADMIN: menyetujui pengajuan dan membuat event resmi
 router.patch("/:id/approve", verifyToken, requireAdmin, async (req, res) => {
   let createdEventId = null;
 
   try {
-    // Ambil data pengajuan beserta jenis tiket
     const { data: submission, error: fetchError } = await supabase
       .from("event_submissions")
       .select("*, event_submission_ticket_types(*)")
@@ -211,7 +288,6 @@ router.patch("/:id/approve", verifyToken, requireAdmin, async (req, res) => {
       });
     }
 
-    // Cari organizer milik customer
     let organizerId = submission.organizer_id;
 
     if (!organizerId) {
@@ -227,7 +303,6 @@ router.patch("/:id/approve", verifyToken, requireAdmin, async (req, res) => {
       organizerId = existingOrganizer?.id;
     }
 
-    // Jika belum punya organizer, buat berdasarkan nama customer
     if (!organizerId) {
       const { data: customer, error: customerError } = await supabase
         .from("users")
@@ -252,7 +327,6 @@ router.patch("/:id/approve", verifyToken, requireAdmin, async (req, res) => {
       organizerId = newOrganizer.id;
     }
 
-    // Buat slug event
     const slugBase = submission.title
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
@@ -260,12 +334,9 @@ router.patch("/:id/approve", verifyToken, requireAdmin, async (req, res) => {
 
     const slug = `${slugBase}-${Date.now().toString().slice(-6)}`;
 
-    const finalImage =
-      submission.banner_url ||
-      submission.poster_url ||
-      "/image/snada-event.png";
+    const finalBanner = submission.banner_url || null;
+    const finalPoster = submission.poster_url || null;
 
-    // Masukkan event ke tabel events
     const { data: event, error: eventError } = await supabase
       .from("events")
       .insert({
@@ -274,13 +345,14 @@ router.patch("/:id/approve", verifyToken, requireAdmin, async (req, res) => {
         title: submission.title,
         slug,
         description: submission.description || null,
-        banner_url: finalImage,
-        poster_url: submission.poster_url || finalImage,
+        banner_url: finalBanner,
+        poster_url: finalPoster,
         city: submission.city,
         venue: submission.venue || null,
         venue_address: submission.venue_address || null,
         location_info: submission.location_info || null,
         seating_layout: submission.seating_layout || null,
+        syarat_ketentuan: submission.syarat_ketentuan || null,
         start_at: submission.start_at,
         end_at: submission.end_at || null,
         status: "published",
@@ -292,7 +364,6 @@ router.patch("/:id/approve", verifyToken, requireAdmin, async (req, res) => {
 
     createdEventId = event.id;
 
-    // Masukkan semua jenis tiket ke tabel ticket_types
     const ticketRows = submittedTickets.map((ticket) => ({
       event_id: event.id,
       name: ticket.name,
@@ -310,13 +381,12 @@ router.patch("/:id/approve", verifyToken, requireAdmin, async (req, res) => {
 
     if (ticketError) throw ticketError;
 
-    // Ubah status pengajuan setelah event dan tiket berhasil dibuat
     const { data: updatedSubmission, error: updateError } = await supabase
       .from("event_submissions")
       .update({
         status: "approved",
         organizer_id: organizerId,
-        admin_notes: req.body.admin_notes || null,
+        admin_notes: req.body?.admin_notes?.trim() || null,
         reviewed_by: req.user.id,
         reviewed_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
@@ -342,7 +412,6 @@ router.patch("/:id/approve", verifyToken, requireAdmin, async (req, res) => {
   } catch (error) {
     console.error("Approve submission error:", error.message);
 
-    // Bersihkan event dan tiket jika proses gagal
     if (createdEventId) {
       await supabase
         .from("ticket_types")
@@ -360,7 +429,6 @@ router.patch("/:id/approve", verifyToken, requireAdmin, async (req, res) => {
     });
   }
 });
-
 
 // ADMIN: meminta revisi atau menolak pengajuan
 router.patch("/:id/review", verifyToken, requireAdmin, async (req, res) => {
@@ -401,10 +469,31 @@ router.patch("/:id/review", verifyToken, requireAdmin, async (req, res) => {
     });
   } catch (error) {
     console.error("Review submission error:", error.message);
+
     return res.status(500).json({
       message: "Gagal memperbarui pengajuan",
     });
   }
+});
+
+// Penanganan error upload Multer
+router.use((error, req, res, next) => {
+  if (error instanceof multer.MulterError) {
+    return res.status(400).json({
+      message:
+        error.code === "LIMIT_FILE_SIZE"
+          ? "Ukuran gambar maksimal 5 MB"
+          : error.message,
+    });
+  }
+
+  if (error) {
+    return res.status(400).json({
+      message: error.message || "Upload gambar gagal",
+    });
+  }
+
+  next();
 });
 
 module.exports = router;

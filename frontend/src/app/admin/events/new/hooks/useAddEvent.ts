@@ -32,6 +32,8 @@ export function useAddEvent() {
   const [title, setTitle] = useState("");
   const [categoryId, setCategoryId] = useState<number>(2); // Default Pop
   const [description, setDescription] = useState("");
+  const [requirements, setRequirements] = useState<string[]>([]);
+  const [conditions, setConditions] = useState<string[]>([]);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState("");
 
@@ -579,6 +581,10 @@ export function useAddEvent() {
         title: title.trim(),
         category_id: Number(categoryId),
         description: description.trim(),
+        syarat_ketentuan: {
+        syarat: requirements.map((item) => item.trim()).filter(Boolean),
+        ketentuan: conditions.map((item) => item.trim()).filter(Boolean),
+        },
         banner_url: bannerUrl || "/image/snada-event.png",
         poster_url: bannerUrl || "/image/snada-event.png",
         city: city.trim(),
@@ -641,6 +647,10 @@ export function useAddEvent() {
     preview,
     handleFileChange,
     removePoster,
+    requirements,
+    setRequirements,
+    conditions,
+    setConditions,
 
     // Section B
     startAt,

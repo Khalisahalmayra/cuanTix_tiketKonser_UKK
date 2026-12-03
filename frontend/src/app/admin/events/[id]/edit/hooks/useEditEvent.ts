@@ -41,6 +41,10 @@ export function useEditEvent() {
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState("");
 
+  // Syarat & Ketentuan
+  const [requirements, setRequirements] = useState<string[]>([]);
+  const [conditions, setConditions] = useState<string[]>([]);
+
   // Section B: Jadwal & Lokasi
   const [startAt, setStartAt] = useState("");
   const [endAt, setEndAt] = useState("");
@@ -244,6 +248,22 @@ export function useEditEvent() {
         setVenueAddress(data.venue_address || "");
         setLocationInfo(data.location_info || "");
         setCurrentStatus(data.status || "published");
+
+        // Load Syarat & Ketentuan
+        const termsData = data.syarat_ketentuan;
+
+        if (Array.isArray(termsData)) {
+          // Kompatibilitas dengan event lama yang masih berbentuk array
+          setRequirements([]);
+          setConditions(termsData);
+        } else {
+          setRequirements(
+            Array.isArray(termsData?.syarat) ? termsData.syarat : []
+          );
+          setConditions(
+            Array.isArray(termsData?.ketentuan) ? termsData.ketentuan : []
+          );
+        }
 
         // Format tickets
         let loadedTickets: TicketItem[] = [];
@@ -600,6 +620,10 @@ export function useEditEvent() {
         status: saveAction === "draft" ? "draft" : "published",
         tickets: validTickets,
         seating_layout: seatingLayoutData,
+        syarat_ketentuan: {
+          syarat: requirements.map((item) => item.trim()).filter(Boolean),
+          ketentuan: conditions.map((item) => item.trim()).filter(Boolean),
+        },
       };
 
       const res = await fetch(`${API_BASE}/api/admin/events/${eventId}`, {
@@ -658,6 +682,12 @@ export function useEditEvent() {
     shownBanner,
     handleFileChange,
     removePoster,
+
+    // Syarat & Ketentuan
+    requirements,
+    setRequirements,
+    conditions,
+    setConditions,
 
     // Section B
     startAt,

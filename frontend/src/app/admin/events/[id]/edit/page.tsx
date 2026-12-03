@@ -15,6 +15,7 @@ import {
   DeleteTicketModal,
   DeleteZoneModal,
 } from "./components";
+import { SectionSyaratKetentuan } from "../../new/components/SectionSyaratKetentuan";
 
 export default function EditEventPage() {
   const {
@@ -33,6 +34,12 @@ export default function EditEventPage() {
     preview,
     handleFileChange,
     removePoster,
+
+    // Syarat & Ketentuan
+    requirements,
+    setRequirements,
+    conditions,
+    setConditions,
 
     // Section 2: Jadwal & Lokasi
     startAt,
@@ -163,6 +170,14 @@ export default function EditEventPage() {
           preview={preview}
           handleFileChange={handleFileChange}
           removePoster={removePoster}
+        />
+
+        {/* SECTION 1.1: SYARAT & KETENTUAN */}
+        <SectionSyaratKetentuan
+          requirements={requirements}
+          setRequirements={setRequirements}
+          conditions={conditions}
+          setConditions={setConditions}
         />
 
         {/* SECTION 2: JADWAL & LOKASI */}

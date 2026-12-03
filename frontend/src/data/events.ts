@@ -35,8 +35,8 @@ export type EventDetail = {
   slug: string;
   title: string;
   description: string | null;
-  image: string;
-  poster: string;
+  image: string | null;
+  poster: string | null;
   city: string;
   venue: string | null;
   date: string;

@@ -89,6 +89,12 @@ export default function BuatEventPage() {
     submissionSuccess,
     handleSubmitProposal,
     handleResetForm,
+
+    // Syarat & Ketentuan
+    requirements,
+    setRequirements,
+    conditions,
+    setConditions,
   } = useBuatEvent();
 
   return (
@@ -188,6 +194,10 @@ export default function BuatEventPage() {
                   bannerInputRef={bannerInputRef}
                   handlePosterFileChange={handlePosterFileChange}
                   handleBannerFileChange={handleBannerFileChange}
+                  requirements={requirements}
+                  setRequirements={setRequirements}
+                  conditions={conditions}
+                  setConditions={setConditions}
                   errors={errors}
                 />
               )}
@@ -303,7 +313,7 @@ export default function BuatEventPage() {
         )}
       </main>
 
-      {/* MODAL PERINGATAN LOGIN DIPERLUKAN */}
+      {/* MODAL PERINGATAN LOGIN DIPERLUAN */}
       <AuthModal
         isOpen={showAuthModal}
         onClose={() => setShowAuthModal(false)}

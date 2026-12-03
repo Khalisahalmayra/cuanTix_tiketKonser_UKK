@@ -1,3 +1,4 @@
+
 import Image from "next/image";
 import Link from "next/link";
 import { MapPin } from "lucide-react";
@@ -15,13 +16,21 @@ export default function EventCard({ event }: EventCardProps) {
     >
       {/* GAMBAR EVENT */}
       <div className="relative aspect-[16/10] w-full overflow-hidden bg-gray-100">
-        <Image
-          src={event.image}
-          alt={event.title}
-          fill
-          sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 25vw"
-          className="object-cover object-center transition-transform duration-500 group-hover:scale-105"
-        />
+        {event.image ? (
+          <Image
+            src={event.image}
+            alt={event.title}
+            fill
+            sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 25vw"
+            className="object-cover object-center transition-transform duration-500 group-hover:scale-105"
+          />
+        ) : (
+          <div className="flex h-full w-full items-center justify-center">
+            <span className="text-sm text-gray-400">
+              Tidak ada gambar
+            </span>
+          </div>
+        )}
 
         {/* CATEGORY BADGE */}
         {event.category && (

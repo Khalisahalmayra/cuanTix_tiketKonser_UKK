@@ -1,6 +1,7 @@
 const express = require("express");
 const supabase = require("../config/database");
 const { verifyToken, requireAdmin } = require("../middleware/auth");
+const { sanitizeTerms } = require("../utils/terms");
 
 const router = express.Router();
 
@@ -60,21 +61,22 @@ router.get("/events", async (req, res) => {
 // POST /api/admin/events -> tambah event + jenis tiket
 router.post("/events", async (req, res) => {
   const {
-    title,
-    category_id,
-    description,
-    banner_url,
-    poster_url,
-    city,
-    venue,
-    venue_address,
-    location_info,
-    start_at,
-    end_at,
-    status,
-    tickets,
-    seating_layout,
-  } = req.body;
+  title,
+  category_id,
+  description,
+  syarat_ketentuan,
+  banner_url,
+  poster_url,
+  city,
+  venue,
+  venue_address,
+  location_info,
+  start_at,
+  end_at,
+  status,
+  tickets,
+  seating_layout,
+} = req.body;
 
   if (!title || !city || !start_at) {
     return res.status(400).json({ message: "Judul, kota, dan tanggal mulai wajib diisi" });
@@ -82,6 +84,11 @@ router.post("/events", async (req, res) => {
   if (!Array.isArray(tickets) || tickets.length === 0) {
     return res.status(400).json({ message: "Minimal satu jenis tiket harus diisi" });
   }
+  const { terms, error: termsError } = sanitizeTerms(syarat_ketentuan);
+
+  if (termsError) {
+  return res.status(400).json({ message: termsError });
+}
 
   // Cari organizer milik admin ini, atau fallback ke organizer pertama
   let orgId = null;
@@ -132,6 +139,7 @@ router.post("/events", async (req, res) => {
       title,
       slug,
       description: finalDescription,
+      syarat_ketentuan: terms,
       banner_url: finalImage,
       poster_url: poster_url || finalImage,
       city,
@@ -255,7 +263,7 @@ router.get("/events/:id", async (req, res) => {
   const { data, error } = await supabase
     .from("events")
     .select(
-      "id, title, category_id, description, banner_url, poster_url, city, venue, venue_address, location_info, seating_layout, start_at, end_at, status, ticket_types(id, name, price, quota, sold, description, is_active, sale_start, sale_end)"
+      "id, title, category_id, description, syarat_ketentuan, banner_url, poster_url, city, venue, venue_address, location_info, seating_layout, start_at, end_at, status, ticket_types(id, name, price, quota, sold, description, is_active, sale_start, sale_end)"
     )
     .eq("id", req.params.id)
     .maybeSingle();
@@ -315,6 +323,7 @@ router.put("/events/:id", async (req, res) => {
     status,
     tickets,
     seating_layout,
+    syarat_ketentuan,
   } = req.body;
 
   if (title !== undefined && !title) {
@@ -348,6 +357,16 @@ router.put("/events/:id", async (req, res) => {
     if (poster_url === undefined) changes.poster_url = banner_url;
   }
   if (poster_url !== undefined) changes.poster_url = poster_url;
+
+  if (syarat_ketentuan !== undefined) {
+  const { terms, error: termsError } = sanitizeTerms(syarat_ketentuan);
+
+  if (termsError) {
+    return res.status(400).json({ message: termsError });
+  }
+
+  changes.syarat_ketentuan = terms;
+}
 
   if (Object.keys(changes).length > 0) {
     const { error } = await supabase
