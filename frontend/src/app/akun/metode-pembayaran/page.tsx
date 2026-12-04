@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import HomeNavbar from "@/components/navbar/HomeNavbar";
 import GradientIcon, { type GradientIconType } from "@/components/icon/GradientIcon";
 import AccountSidebar, { type AccountUser } from "@/components/account/AccountSidebar";
@@ -41,11 +41,44 @@ const INITIAL_METHODS: PaymentMethod[] = [
 
 export default function MetodePembayaranPage() {
   // TODO: ganti dengan data user asli dari session/auth
-  const [user] = useState<AccountUser>({
-    nama: "Iput Cantik",
-    tipe: "Personal",
-    foto: "/image/avatar.png",
-  });
+  const [user, setUser] = useState<AccountUser>({
+  nama: "Pengguna",
+  tipe: "Personal",
+  foto: "",
+});
+
+useEffect(() => {
+  let active = true;
+
+  async function fetchUser() {
+    try {
+      const res = await fetch("http://localhost:4000/api/auth/me", {
+        method: "GET",
+        credentials: "include",
+      });
+
+      if (!res.ok) return;
+
+      const data = await res.json();
+
+      if (active && data.user) {
+        setUser({
+          nama: data.user.name || "Pengguna",
+          tipe: data.user.role === "admin" ? "Admin" : "Personal",
+          foto: "",
+        });
+      }
+    } catch (error) {
+      console.error("Gagal mengambil data pengguna:", error);
+    }
+  }
+
+  fetchUser();
+
+  return () => {
+    active = false;
+  };
+}, []);
 
   const [methods, setMethods] = useState<PaymentMethod[]>(INITIAL_METHODS);
 

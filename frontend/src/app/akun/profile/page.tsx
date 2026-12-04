@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useRef, useState, useEffect } from "react";
 import HomeNavbar from "@/components/navbar/HomeNavbar";
 import Footer from "@/components/footer/Footer";
 import GradientIcon from "@/components/icon/GradientIcon";
@@ -45,18 +45,57 @@ function CardTitle({ icon, children }: { icon: React.ReactNode; children: React.
 }
 
 export default function ProfilPage() {
-  // TODO: ganti dengan data user asli dari session/auth
   const [user, setUser] = useState<AccountUser>({
-    nama: "Iput Cantik",
+    nama: "Pengguna",
     tipe: "Personal",
-    foto: "/image/avatar.png",
+    foto: "",
   });
 
-  const [username, setUsername] = useState<string>("Iput Cantik");
-  const [email, setEmail] = useState<string>("Iputimut@gmail.com");
+  const [username, setUsername] = useState<string>("");
+  const [email, setEmail] = useState<string>("");
   const [telepon, setTelepon] = useState<string>("");
   const [tglLahir, setTglLahir] = useState<string>("");
   const [profilStatus, setProfilStatus] = useState<"idle" | "saved">("idle");
+
+  useEffect(() => {
+    let active = true;
+
+    async function fetchUser() {
+      try {
+        const res = await fetch("http://localhost:4000/api/auth/me", {
+          method: "GET",
+          credentials: "include",
+        });
+
+        if (!res.ok) return;
+
+        const data = await res.json();
+
+        if (active && data.user) {
+          const nama = data.user.name || "Pengguna";
+
+          setUser((prev) => ({
+            ...prev,
+            nama,
+            tipe: data.user.role === "admin" ? "Admin" : "Personal",
+          }));
+
+          setUsername(nama);
+          setEmail(data.user.email || "");
+          setTelepon(data.user.phone || "");
+          setTglLahir(data.user.birth_date || "");
+        }
+      } catch (error) {
+        console.error("Gagal mengambil data pengguna:", error);
+      }
+    }
+
+    fetchUser();
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const [passLama, setPassLama] = useState<string>("");
   const [passBaru, setPassBaru] = useState<string>("");
@@ -72,11 +111,26 @@ export default function ProfilPage() {
   }
 
   function handleSimpanProfil(e: React.FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    // TODO: panggil API update profil
-    setUser((u) => ({ ...u, nama: username }));
-    setProfilStatus("saved");
+  e.preventDefault();
+
+  const namaBaru = username.trim();
+
+  if (!namaBaru || !email.trim()) {
+    alert("Nama dan email wajib diisi.");
+    return;
   }
+
+  setUser((prev) => ({
+    ...prev,
+    nama: namaBaru,
+  }));
+
+  setProfilStatus("saved");
+
+  setTimeout(() => {
+    setProfilStatus("idle");
+  }, 3000);
+}
 
   function handleUbahPassword(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -122,11 +176,17 @@ export default function ProfilPage() {
                 <img
                   src={user.foto}
                   alt={user.nama}
+                  onError={() => setUser((u) => ({ ...u, foto: "" }))}
                   className="h-20 w-20 rounded-full object-cover"
                 />
               ) : (
-                <span className="flex h-20 w-20 items-center justify-center rounded-full bg-[#C9B8E8]">
-                  <GradientIcon type="user" size={40} color="#ffffff" />
+                <span className="flex h-20 w-20 items-center justify-center rounded-full bg-[#C9B8E8] text-2xl font-bold text-white">
+                  {user.nama
+                    .trim()
+                    .split(/\s+/)
+                    .slice(0, 2)
+                    .map((word) => word[0]?.toUpperCase())
+                    .join("")}
                 </span>
               )}
 

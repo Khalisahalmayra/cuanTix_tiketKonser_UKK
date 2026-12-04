@@ -84,9 +84,9 @@ export default function RiwayatTransaksiPage() {
   const router = useRouter();
 
   const [user, setUser] = useState<AccountUser>({
-    nama: "User CuanTix",
+    nama: "Pengguna",
     tipe: "Personal",
-    foto: "/image/avatar.png",
+    foto: "",
   });
 
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -97,17 +97,23 @@ export default function RiwayatTransaksiPage() {
     let cancelled = false;
 
     // 1. Ambil data profil user
-    fetch(`${API_URL}/api/auth/me`, { credentials: "include" })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (cancelled || !data?.user) return;
-        setUser({
-          nama: data.user.name || "User CuanTix",
-          tipe: data.user.role === "admin" ? "Admin" : "Personal",
-          foto: "/image/avatar.png",
-        });
-      })
-      .catch(() => {});
+fetch(`${API_URL}/api/auth/me`, {
+  method: "GET",
+  credentials: "include",
+})
+  .then((res) => (res.ok ? res.json() : null))
+  .then((data) => {
+    if (cancelled || !data?.user) return;
+
+    setUser({
+      nama: data.user.name || "Pengguna",
+      tipe: data.user.role === "admin" ? "Admin" : "Personal",
+      foto: "",
+    });
+  })
+  .catch((error) => {
+    console.error("Gagal mengambil data pengguna:", error);
+  });
 
     // 2. Ambil daftar pesanan riil dari backend
     fetch(`${API_URL}/api/orders`, { credentials: "include" })

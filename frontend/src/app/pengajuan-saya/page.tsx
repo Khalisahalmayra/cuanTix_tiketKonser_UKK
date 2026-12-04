@@ -3,7 +3,9 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 
-const API_URL = "http://localhost:4000/api/event-submissions";
+const API_URL = `${
+  process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000"
+}/api/event-submissions`;
 
 type TicketType = {
   id: number;
@@ -51,6 +53,7 @@ export default function PengajuanSayaPage() {
   const [submissions, setSubmissions] = useState<Submission[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [needsLogin, setNeedsLogin] = useState(false);
 
   useEffect(() => {
     const fetchSubmissions = async () => {
@@ -63,6 +66,7 @@ export default function PengajuanSayaPage() {
 
         if (!response.ok) {
           if (response.status === 401) {
+            setNeedsLogin(true);
             throw new Error("Silakan login terlebih dahulu.");
           }
           throw new Error(data.message || "Gagal mengambil data pengajuan.");
@@ -88,6 +92,7 @@ export default function PengajuanSayaPage() {
       day: "numeric",
       month: "long",
       year: "numeric",
+      timeZone: "Asia/Jakarta",
     });
   };
 
@@ -125,6 +130,14 @@ export default function PengajuanSayaPage() {
         ) : error ? (
           <div className="rounded-xl bg-white p-8 text-center shadow-sm">
             <p className="text-red-600">{error}</p>
+            {needsLogin && (
+              <Link
+                href="/auth/login"
+                className="mt-4 inline-block rounded-lg bg-purple-700 px-5 py-2 text-sm font-semibold text-white hover:bg-purple-800"
+              >
+                Masuk
+              </Link>
+)}
           </div>
         ) : submissions.length === 0 ? (
           <div className="rounded-xl bg-white p-10 text-center shadow-sm">

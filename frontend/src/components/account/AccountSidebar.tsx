@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import GradientIcon, { type GradientIconType } from "@/components/icon/GradientIcon";
 import LogoutConfirmModal from "@/components/account/LogoutConfirmModal";
 
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
+
 export type AccountUser = {
   nama: string;
   tipe: string;
@@ -17,6 +19,7 @@ export const ACCOUNT_ROUTES = {
   metodePembayaran: "/akun/metode-pembayaran",
   pesananKamu: "/akun/pesanan",
   wishlist: "/akun/wishlist",
+  pengajuanSaya: "/akun/pengajuan",
   ulasanSaya: "/akun/ulasan",
   pengaturanAkun: "/akun/pengaturan",
   pusatBantuan: "/bantuan",
@@ -35,6 +38,7 @@ const ACTIVITY_MENU: MenuEntry[] = [
   { key: "metodePembayaran", label: "Metode Pembayaran", icon: "wallet" },
   { key: "pesananKamu", label: "Pesanan Kamu", icon: "fileText" },
   { key: "wishlist", label: "Wishlist", icon: "heart" },
+  { key: "pengajuanSaya", label: "Pengajuan Saya", icon: "megaphone" },
   { key: "ulasanSaya", label: "Ulasan Saya", icon: "messageSquare" },
 ];
 
@@ -54,11 +58,19 @@ export default function AccountSidebar({ user, active }: AccountSidebarProps) {
   const [logoutOpen, setLogoutOpen] = useState<boolean>(false);
 
   // Dipanggil setelah user menekan "Ya, Keluar" di dialog konfirmasi
-  function confirmLogout(): void {
-    setLogoutOpen(false);
-    // TODO: panggil logout (signOut / hapus token), lalu arahkan ke beranda
-    router.push("/");
+  async function confirmLogout(): Promise<void> {
+  try {
+    await fetch(`${API_URL}/api/auth/logout`, {
+      method: "POST",
+      credentials: "include",
+    });
+  } catch {
+    // tetap lanjut keluar walaupun server tidak terjangkau
   }
+  setLogoutOpen(false);
+  router.push("/");
+  router.refresh();
+}
 
   function renderItem(item: MenuEntry) {
     const isActive = active === item.key;
@@ -96,8 +108,13 @@ export default function AccountSidebar({ user, active }: AccountSidebarProps) {
             className="h-20 w-20 rounded-full object-cover"
           />
         ) : (
-          <span className="flex h-20 w-20 items-center justify-center rounded-full bg-[#C9B8E8]">
-            <GradientIcon type="user" size={40} color="#ffffff" />
+          <span className="flex h-20 w-20 items-center justify-center rounded-full bg-[#C9B8E8] text-2xl font-bold text-white">
+            {user.nama
+              .trim()
+              .split(/\s+/)
+              .slice(0, 2)
+              .map((word) => word[0]?.toUpperCase())
+              .join("")}
           </span>
         )}
 

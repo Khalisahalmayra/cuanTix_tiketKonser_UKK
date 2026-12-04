@@ -94,9 +94,9 @@ export default function PesananPage() {
   const router = useRouter();
 
   const [user, setUser] = useState<AccountUser>({
-    nama: "User CuanTix",
+    nama: "Pengguna",
     tipe: "Personal",
-    foto: "/image/avatar.png",
+    foto: "",
   });
 
   const [orders, setOrders] = useState<Order[]>([]);
@@ -107,17 +107,23 @@ export default function PesananPage() {
     let cancelled = false;
 
     // 1. Profil user
-    fetch(`${API_URL}/api/auth/me`, { credentials: "include" })
+    fetch(`${API_URL}/api/auth/me`, {
+      method: "GET",
+      credentials: "include",
+    })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (cancelled || !data?.user) return;
+
         setUser({
-          nama: data.user.name || "User CuanTix",
+          nama: data.user.name || "Pengguna",
           tipe: data.user.role === "admin" ? "Admin" : "Personal",
-          foto: "/image/avatar.png",
+          foto: "",
         });
       })
-      .catch(() => {});
+      .catch((error) => {
+        console.error("Gagal mengambil data pengguna:", error);
+      });
 
     // 2. Daftar pesanan
     fetch(`${API_URL}/api/orders`, { credentials: "include" })

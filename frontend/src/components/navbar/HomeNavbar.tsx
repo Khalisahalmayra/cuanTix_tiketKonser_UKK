@@ -50,6 +50,7 @@ const ROUTES = {
   riwayatTransaksi: "/akun/riwayat-transaksi",
   metodePembayaran: "/akun/metode-pembayaran",
   pesananKamu: "/akun/pesanan",
+  pengajuanSaya: "/akun/pengajuan",
   ulasanSaya: "/akun/ulasan",
   pengaturanAkun: "/akun/pengaturan",
   pusatBantuan: "/bantuan",
@@ -194,7 +195,7 @@ export default function HomeNavbar() {
   const [logoutOpen, setLogoutOpen] = useState(false);
 
   const [user, setUser] = useState<UserInfo>({
-    nama: "Iput Cantik",
+    nama: "Pengguna",
     tipe: "Personal",
   });
 
@@ -567,6 +568,11 @@ export default function HomeNavbar() {
                   icon={<GradientIcon type="fileText" size={20} />}
                   label="Pesanan Kamu"
                   onClick={() => goTo(ROUTES.pesananKamu)}
+                />
+                <MenuItem
+                  icon={<GradientIcon type="megaphone" size={20} />}
+                  label="Pengajuan Saya"
+                  onClick={() => goTo(ROUTES.pengajuanSaya)}
                 />
                 <MenuItem
                   icon={<GradientIcon type="messageSquare" size={20} />}
