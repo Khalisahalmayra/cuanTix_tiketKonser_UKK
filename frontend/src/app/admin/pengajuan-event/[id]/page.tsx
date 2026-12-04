@@ -29,12 +29,16 @@ type Submission = {
   banner_url: string | null;
   start_at: string;
   end_at: string | null;
+  seating_layout: {
+    notes?: string;
+    preset?: string;
+  } | null;
   status: string;
   admin_notes: string | null;
   syarat_ketentuan: {
   syarat: string[];
   ketentuan: string[];
-} | string[] | null;
+  } | string[] | null;
   users: {
     name: string;
     email: string;
@@ -419,6 +423,37 @@ export default function DetailPengajuanPage() {
             ) : (
               <p className="text-gray-500">
                 Belum ada jenis tiket.
+              </p>
+            )}
+          </section>
+
+          {/* Denah & Pengaturan Tempat Duduk */}
+          <section className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
+            <h2 className="mb-5 text-xl font-bold text-gray-900">
+              Denah & Pengaturan Tempat Duduk
+            </h2>
+
+            {submission.seating_layout ? (
+              <div className="space-y-4">
+                <div>
+                  <p className="text-sm text-gray-500">Preset Denah</p>
+                  <p className="font-semibold text-gray-900">
+                    {submission.seating_layout.preset === "festival_standing"
+                      ? "Festival Standing"
+                      : submission.seating_layout.preset}
+                  </p>
+                </div>
+
+                <div>
+                  <p className="text-sm text-gray-500">Catatan Denah</p>
+                  <p className="whitespace-pre-line text-gray-900">
+                    {submission.seating_layout.notes || "-"}
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <p className="text-sm text-gray-500">
+                Belum ada pengaturan denah dan tempat duduk.
               </p>
             )}
           </section>

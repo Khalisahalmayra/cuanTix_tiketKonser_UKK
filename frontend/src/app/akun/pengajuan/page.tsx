@@ -385,6 +385,27 @@ export default function PengajuanSayaPage() {
                       </div>
                     )}
 
+                    {/* TOMBOL EDIT PENGAJUAN */}
+                    {item.status === "needs_revision" && (
+                      <div className="mt-4 rounded-lg border border-orange-200 bg-orange-50 p-4">
+                        <p className="text-sm font-semibold text-orange-800">
+                          Pengajuan perlu diperbaiki
+                        </p>
+
+                        <p className="mt-1 text-xs text-orange-700">
+                          Silakan perbaiki informasi event sesuai catatan admin, lalu kirim ulang
+                          pengajuanmu.
+                        </p>
+
+                        <Link
+                          href={`/buat-event?edit=${item.id}`}
+                          className="mt-3 inline-flex items-center justify-center rounded-lg bg-orange-500 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-orange-600"
+                        >
+                          Edit Pengajuan
+                        </Link>
+                      </div>
+                    )}
+
                     {/* TOMBOL DETAIL */}
                     <button
                       type="button"
