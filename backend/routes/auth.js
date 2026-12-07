@@ -6,6 +6,17 @@ const { checkShift } = require("../utils/shift");
 
 const router = express.Router();
 
+// CEK LOGIN
+function requireLogin(req, res, next) {
+  if (!req.session?.user) {
+    return res.status(401).json({
+      message: "Silakan login terlebih dahulu.",
+    });
+  }
+
+  next();
+}
+
 // REGISTER
 router.post("/register", async (req, res) => {
   try {
@@ -49,10 +60,10 @@ router.post("/register", async (req, res) => {
     const { data: user, error } = await supabase
       .from("users")
       .insert({
-        name,
+        name: name.trim(),
         email: cleanEmail,
         password_hash,
-        phone,
+        phone: phone || null,
       })
       .select("id, name, email, phone, role")
       .single();
@@ -69,6 +80,8 @@ router.post("/register", async (req, res) => {
       user,
     });
   } catch (error) {
+    console.error("Register error:", error);
+
     res.status(500).json({
       message: "Terjadi kesalahan pada server",
     });
@@ -113,7 +126,6 @@ router.post("/login", async (req, res) => {
       });
     }
 
-    // Petugas hanya boleh login pada jam shift-nya.
     if (user.role === "petugas") {
       const shiftError = checkShift(user);
 
@@ -129,6 +141,7 @@ router.post("/login", async (req, res) => {
       name: user.name,
       email: user.email,
       phone: user.phone,
+      birth_date: user.birth_date || null,
       role: user.role,
     };
 
@@ -155,6 +168,8 @@ router.post("/login", async (req, res) => {
       });
     });
   } catch (error) {
+    console.error("Login error:", error);
+
     res.status(500).json({
       message: "Terjadi kesalahan pada server",
     });
@@ -172,6 +187,172 @@ router.get("/me", (req, res) => {
   res.json({
     user: req.session.user,
   });
+});
+
+// UPDATE PROFIL
+router.patch("/profile", requireLogin, async (req, res) => {
+  try {
+    const { name, email, phone, birth_date } = req.body;
+
+    if (!name?.trim() || !email?.trim()) {
+      return res.status(400).json({
+        message: "Nama dan email wajib diisi.",
+      });
+    }
+
+    const cleanName = name.trim();
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanPhone = phone?.trim() || null;
+
+    // Periksa apakah email sudah digunakan akun lain
+    const { data: existing, error: checkError } = await supabase
+      .from("users")
+      .select("id")
+      .eq("email", cleanEmail)
+      .neq("id", req.session.user.id)
+      .maybeSingle();
+
+    if (checkError) {
+      return res.status(500).json({
+        message: "Gagal memeriksa email.",
+        error: checkError.message,
+      });
+    }
+
+    if (existing) {
+      return res.status(409).json({
+        message: "Email sudah digunakan akun lain.",
+      });
+    }
+
+    const updateData = {
+      name: cleanName,
+      email: cleanEmail,
+      phone: cleanPhone,
+    };
+
+    // Tanggal lahir bersifat opsional
+    if (birth_date !== undefined) {
+      updateData.birth_date = birth_date || null;
+    }
+
+    const { data: updatedUser, error } = await supabase
+      .from("users")
+      .update(updateData)
+      .eq("id", req.session.user.id)
+      .select("id, name, email, phone, birth_date, role")
+      .single();
+
+    if (error) {
+      console.error("Update profile error:", error);
+
+      return res.status(500).json({
+        message: "Gagal memperbarui profil.",
+        error: error.message,
+      });
+    }
+
+    // Perbarui data session agar navbar dan halaman lain ikut berubah
+    req.session.user = {
+      ...req.session.user,
+      id: updatedUser.id,
+      name: updatedUser.name,
+      email: updatedUser.email,
+      phone: updatedUser.phone,
+      birth_date: updatedUser.birth_date || null,
+      role: updatedUser.role,
+    };
+
+    req.session.save((saveError) => {
+      if (saveError) {
+        return res.status(500).json({
+          message: "Profil tersimpan, tetapi session gagal diperbarui. Silakan login kembali.",
+        });
+      }
+
+      return res.json({
+        message: "Profil berhasil diperbarui.",
+        user: req.session.user,
+      });
+    });
+  } catch (error) {
+    console.error("Update profile error:", error);
+
+    res.status(500).json({
+      message: "Terjadi kesalahan pada server.",
+    });
+  }
+});
+
+// UBAH PASSWORD
+router.patch("/password", requireLogin, async (req, res) => {
+  try {
+    const { currentPassword, newPassword } = req.body;
+
+    if (!currentPassword || !newPassword) {
+      return res.status(400).json({
+        message: "Password lama dan password baru wajib diisi.",
+      });
+    }
+
+    if (newPassword.length < 8) {
+      return res.status(400).json({
+        message: "Password baru minimal 8 karakter.",
+      });
+    }
+
+    // Ambil password hash dari database
+    const { data: user, error: userError } = await supabase
+      .from("users")
+      .select("id, password_hash")
+      .eq("id", req.session.user.id)
+      .single();
+
+    if (userError || !user) {
+      return res.status(404).json({
+        message: "Data pengguna tidak ditemukan.",
+      });
+    }
+
+    // Verifikasi password lama
+    const passwordCocok = await bcrypt.compare(
+      currentPassword,
+      user.password_hash
+    );
+
+    if (!passwordCocok) {
+      return res.status(400).json({
+        message: "Password sekarang tidak sesuai.",
+      });
+    }
+
+    // Hash password baru
+    const newPasswordHash = await bcrypt.hash(newPassword, 10);
+
+    const { error: updateError } = await supabase
+      .from("users")
+      .update({
+        password_hash: newPasswordHash,
+      })
+      .eq("id", req.session.user.id);
+
+    if (updateError) {
+      return res.status(500).json({
+        message: "Gagal memperbarui password.",
+        error: updateError.message,
+      });
+    }
+
+    res.json({
+      message: "Password berhasil diperbarui.",
+    });
+  } catch (error) {
+    console.error("Update password error:", error);
+
+    res.status(500).json({
+      message: "Terjadi kesalahan pada server.",
+    });
+  }
 });
 
 // LOGOUT

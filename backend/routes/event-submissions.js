@@ -453,7 +453,7 @@ router.get("/", verifyToken, requireAdmin, async (req, res) => {
 
     const { data: users, error: usersError } = await supabase
       .from("users")
-      .select("id, name, email")
+      .select("id, name, email, phone")
       .in("id", userIds);
 
     if (usersError) throw usersError;

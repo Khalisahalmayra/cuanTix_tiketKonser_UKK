@@ -7,6 +7,18 @@ import { useParams } from "next/navigation";
 
 const API_URL = "http://localhost:4000/api/event-submissions";
 
+function formatWhatsAppNumber(phone: string): string {
+  let number = phone.replace(/\D/g, "");
+
+  if (number.startsWith("0")) {
+    number = "62" + number.slice(1);
+  } else if (number.startsWith("8")) {
+    number = "62" + number;
+  }
+
+  return number;
+}
+
 type TicketType = {
   id: number;
   name: string;
@@ -36,12 +48,13 @@ type Submission = {
   status: string;
   admin_notes: string | null;
   syarat_ketentuan: {
-  syarat: string[];
-  ketentuan: string[];
+    syarat: string[];
+    ketentuan: string[];
   } | string[] | null;
   users: {
     name: string;
     email: string;
+    phone: string | null;
   } | null;
   event_submission_ticket_types: TicketType[];
 };
@@ -302,67 +315,75 @@ export default function DetailPengajuanPage() {
               </div>
             </div>
           </section>
-        
-            {/* Syarat & Ketentuan */}
-            <section className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
-              <h2 className="mb-5 text-xl font-bold text-gray-900">
-                Syarat & Ketentuan
-              </h2>
 
-              {(() => {
-                const data = submission.syarat_ketentuan;
+          {/* Syarat & Ketentuan */}
+          <section className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
+            <h2 className="mb-5 text-xl font-bold text-gray-900">
+              Syarat & Ketentuan
+            </h2>
 
-                // Format data baru
-                const syarat = Array.isArray(data)
-                  ? []
-                  : data?.syarat || [];
+            {(() => {
+              const data = submission.syarat_ketentuan;
 
-                const ketentuan = Array.isArray(data)
-                  ? data
-                  : data?.ketentuan || [];
+              // Format data baru
+              const syarat = Array.isArray(data)
+                ? []
+                : data?.syarat || [];
 
-                const renderList = (items: string[], emptyText: string) => (
-                  items.length > 0 ? (
-                    <ol className="list-decimal space-y-3 pl-5 text-gray-700">
-                      {items.map((item, index) => (
-                        <li key={index} className="pl-1">
-                          {item}
-                        </li>
-                      ))}
-                    </ol>
-                  ) : (
-                    <p className="text-sm text-gray-500">{emptyText}</p>
-                  )
-                );
+              const ketentuan = Array.isArray(data)
+                ? data
+                : data?.ketentuan || [];
 
-                return (
-                  <div className="space-y-6">
-                    {/* Syarat */}
-                    <div>
-                      <h3 className="mb-3 font-semibold text-gray-900">
-                        Syarat
-                      </h3>
+              const renderList = (
+                items: string[],
+                emptyText: string
+              ) => (
+                items.length > 0 ? (
+                  <ol className="list-decimal space-y-3 pl-5 text-gray-700">
+                    {items.map((item, index) => (
+                      <li key={index} className="pl-1">
+                        {item}
+                      </li>
+                    ))}
+                  </ol>
+                ) : (
+                  <p className="text-sm text-gray-500">
+                    {emptyText}
+                  </p>
+                )
+              );
 
-                      {renderList(syarat, "Belum ada syarat yang ditambahkan.")}
-                    </div>
+              return (
+                <div className="space-y-6">
+                  {/* Syarat */}
+                  <div>
+                    <h3 className="mb-3 font-semibold text-gray-900">
+                      Syarat
+                    </h3>
 
-                    <div className="border-t border-gray-100" />
-
-                    {/* Ketentuan */}
-                    <div>
-                      <h3 className="mb-3 font-semibold text-gray-900">
-                        Ketentuan
-                      </h3>
-
-                      {renderList(
-                        ketentuan,
-                        "Belum ada ketentuan yang ditambahkan."
-                      )}
-                    </div>
+                    {renderList(
+                      syarat,
+                      "Belum ada syarat yang ditambahkan."
+                    )}
                   </div>
-                );
-              })()}
-            </section>
+
+                  <div className="border-t border-gray-100" />
+
+                  {/* Ketentuan */}
+                  <div>
+                    <h3 className="mb-3 font-semibold text-gray-900">
+                      Ketentuan
+                    </h3>
+
+                    {renderList(
+                      ketentuan,
+                      "Belum ada ketentuan yang ditambahkan."
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+          </section>
 
           {/* Informasi Pengaju */}
           <section className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
@@ -370,13 +391,49 @@ export default function DetailPengajuanPage() {
               Informasi Pengaju
             </h2>
 
-            <p className="font-medium text-gray-900">
-              {submission.users?.name || "-"}
-            </p>
+            <div className="space-y-4">
+              <div>
+                <p className="text-sm text-gray-500">
+                  Nama Pengaju
+                </p>
+                <p className="font-medium text-gray-900">
+                  {submission.users?.name || "-"}
+                </p>
+              </div>
 
-            <p className="text-gray-500">
-              {submission.users?.email || "-"}
-            </p>
+              <div>
+                <p className="text-sm text-gray-500">
+                  Email
+                </p>
+                <p className="text-gray-700">
+                  {submission.users?.email || "-"}
+                </p>
+              </div>
+
+              <div>
+                <p className="text-sm text-gray-500">
+                  Nomor WhatsApp
+                </p>
+
+                <p className="font-medium text-gray-900">
+                  {submission.users?.phone || "Nomor belum ditambahkan"}
+                </p>
+              </div>
+
+              {submission.users?.phone &&
+                formatWhatsAppNumber(submission.users.phone) && (
+                  <a
+                    href={`https://wa.me/${formatWhatsAppNumber(
+                      submission.users.phone
+                    )}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 rounded-xl bg-green-600 px-5 py-3 font-medium text-white transition hover:bg-green-700"
+                  >
+                    Hubungi via WhatsApp
+                  </a>
+                )}
+            </div>
           </section>
 
           {/* Jenis Tiket */}
