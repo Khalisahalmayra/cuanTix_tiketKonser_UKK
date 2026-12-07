@@ -2,6 +2,7 @@
 const express = require("express");
 const bcrypt = require("bcryptjs");
 const supabase = require("../config/database");
+const { checkShift } = require("../utils/shift");
 
 const router = express.Router();
 
@@ -110,6 +111,17 @@ router.post("/login", async (req, res) => {
       return res.status(401).json({
         message: "Email atau password salah",
       });
+    }
+
+    // Petugas hanya boleh login pada jam shift-nya.
+    if (user.role === "petugas") {
+      const shiftError = checkShift(user);
+
+      if (shiftError) {
+        return res.status(403).json({
+          message: shiftError,
+        });
+      }
     }
 
     const safeUser = {

@@ -5,6 +5,7 @@ import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import HomeNavbar from "@/components/navbar/HomeNavbar";
 import GradientIcon from "@/components/icon/GradientIcon";
+import { QRCodeSVG } from "qrcode.react";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
 const FALLBACK_IMAGE = "/image/snada-event.png";
@@ -14,6 +15,9 @@ type Ticket = {
   ticket_code: string;
   holder_name?: string;
   is_used?: boolean;
+  gate?: string | null;
+  section?: string | null;
+  seat?: string | null;
 };
 
 type OrderItem = {
@@ -67,20 +71,6 @@ function formatEventDate(iso?: string): string {
       minute: "2-digit",
       timeZone: "Asia/Jakarta",
     }).format(d) + " WIB"
-  );
-}
-
-function BarcodeDisplay() {
-  const bars = [
-    2, 1, 3, 1, 1, 2, 3, 1, 2, 1, 1, 3, 2, 1, 1, 2, 3, 1, 2, 1, 1, 3, 2, 1, 1,
-    2, 1, 3, 1, 2,
-  ];
-  return (
-    <div className="flex h-12 items-stretch gap-[3px] bg-white p-1">
-      {bars.map((w, i) => (
-        <div key={i} className="bg-gray-800" style={{ width: `${w * 2}px` }} />
-      ))}
-    </div>
   );
 }
 
@@ -340,11 +330,31 @@ function PembayaranHasilContent() {
                           <p className="mt-0.5 font-mono text-xs text-gray-500">
                             Kode: {t.ticket_code}
                           </p>
+                          <p className="mt-3 inline-flex rounded-md bg-purple-100 px-2.5 py-1 text-xs font-bold text-purple-800">
+                            Pintu masuk: {t.gate || "akan diinformasikan"}
+                          </p>
+                          {(t.section || t.seat) && (
+                            <p className="mt-1 text-xs text-gray-600">
+                              {[t.section, t.seat ? `Kursi ${t.seat}` : null]
+                                .filter(Boolean)
+                                .join(" · ")}
+                            </p>
+                          )}
                         </div>
                         <div className="mt-4 flex items-center justify-between border-t border-dashed border-gray-200 pt-3">
-                          <BarcodeDisplay />
-                          <span className="text-[11px] font-bold text-emerald-700">
-                            Aktif
+                          <div className="rounded-lg bg-white p-1">
+                            <QRCodeSVG
+                              value={t.ticket_code}
+                              size={140}
+                              marginSize={4}
+                            />
+                          </div>
+                          <span
+                            className={`text-[11px] font-bold ${
+                              t.is_used ? "text-gray-500" : "text-emerald-700"
+                            }`}
+                          >
+                            {t.is_used ? "Sudah dipakai" : "Aktif"}
                           </span>
                         </div>
                       </div>

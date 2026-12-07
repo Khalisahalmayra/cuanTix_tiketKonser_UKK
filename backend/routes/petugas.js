@@ -1,6 +1,6 @@
-
 const express = require("express");
 const supabase = require("../config/database");
+const { checkShift } = require("../utils/shift");
 
 const router = express.Router();
 
@@ -21,32 +21,44 @@ router.get("/me", async (req, res) => {
 
     const { data, error } = await supabase
       .from("users")
-      .select("id, name, email, phone, role, created_at")
+      .select(`
+        id, name, email, phone, role, gate,
+        shift_name, shift_start, shift_end,
+        events ( title )
+      `)
       .eq("id", req.session.user.id)
       .eq("role", "petugas")
       .single();
 
     if (error || !data) {
+      console.error("Petugas profile query error:", error);
+
       return res.status(404).json({
         message: "Data petugas tidak ditemukan",
       });
     }
 
- 
-return res.json({
-  data: {
-    id: data.id,
-    name: data.name,
-    role: "Petugas Scan",
-    gate: "Belum ditentukan",
-    shift_name: "Shift 1",
-    shift_start: "08:00",
-    shift_end: "16:00",
-    event_title: "Belum ada event",
-    online_since: data.created_at,
-  },
-});
+    // Di luar jam shift, profil tidak boleh diakses.
+    const shiftError = checkShift(data);
 
+    if (shiftError) {
+      return res.status(403).json({
+        message: shiftError,
+      });
+    }
+
+    return res.json({
+      data: {
+        id: data.id,
+        name: data.name,
+        role: "Petugas Scan",
+        gate: data.gate || "Belum ditentukan",
+        shift_name: data.shift_name || "Shift",
+        shift_start: String(data.shift_start).slice(0, 5),
+        shift_end: String(data.shift_end).slice(0, 5),
+        event_title: data.events?.title || "Belum ada event",
+      },
+    });
   } catch (error) {
     console.error("Petugas profile error:", error);
 

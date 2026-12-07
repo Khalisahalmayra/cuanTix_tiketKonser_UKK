@@ -66,7 +66,7 @@ export default function PetugasNavbar({
   async function handleLogout() {
     setLoggingOut(true);
     await logoutPetugas();
-    router.replace("/login");
+    router.replace("/auth/login");
   }
 
   return (

@@ -1,3 +1,4 @@
+
 "use client";
 
 import React from "react";
@@ -42,7 +43,9 @@ export function SectionTiket({
             <Ticket className="h-5 w-5" />
           </div>
           <div>
-            <h2 className="text-lg font-bold text-gray-900">3. Pengaturan Jenis Tiket</h2>
+            <h2 className="text-lg font-bold text-gray-900">
+              3. Pengaturan Jenis Tiket
+            </h2>
             <p className="text-xs text-gray-500">
               Perbarui kategori tiket, harga IDR, kuota penonton, dan periode penjualan.
             </p>
@@ -101,23 +104,35 @@ export function SectionTiket({
         </div>
       </div>
 
+      {/* Ticket Statistics */}
       <div className="mb-6 grid grid-cols-1 gap-3 sm:grid-cols-4">
         <div className="rounded-xl border border-gray-100 bg-slate-50 p-3.5">
-          <span className="text-[11px] font-bold text-gray-500">Jumlah Jenis Tiket</span>
-          <p className="mt-1 text-lg font-black text-gray-900">{tickets.length} Kategori</p>
+          <span className="text-[11px] font-bold text-gray-500">
+            Jumlah Jenis Tiket
+          </span>
+          <p className="mt-1 text-lg font-black text-gray-900">
+            {tickets.length} Kategori
+          </p>
         </div>
+
         <div className="rounded-xl border border-purple-100 bg-purple-50/50 p-3.5">
-          <span className="text-[11px] font-bold text-purple-700">Total Kuota</span>
+          <span className="text-[11px] font-bold text-purple-700">
+            Total Kuota
+          </span>
           <p className="mt-1 text-lg font-black text-[#7C3AED]">
             {totalQuota.toLocaleString("id-ID")} Tiket
           </p>
         </div>
+
         <div className="rounded-xl border border-blue-100 bg-blue-50/50 p-3.5">
-          <span className="text-[11px] font-bold text-blue-700">Tiket Terjual</span>
+          <span className="text-[11px] font-bold text-blue-700">
+            Tiket Terjual
+          </span>
           <p className="mt-1 text-lg font-black text-blue-800">
             {totalSold.toLocaleString("id-ID")} Tiket
           </p>
         </div>
+
         <div className="rounded-xl border border-emerald-100 bg-emerald-50/50 p-3.5">
           <span className="text-[11px] font-bold text-emerald-700">
             Estimasi Pendapatan
@@ -128,6 +143,7 @@ export function SectionTiket({
         </div>
       </div>
 
+      {/* Tickets Cards */}
       <div className="space-y-4">
         {tickets.map((t, idx) => {
           const soldCount = t.sold || 0;
@@ -138,6 +154,7 @@ export function SectionTiket({
               key={t.id ?? idx}
               className="group relative rounded-2xl border border-gray-200 bg-white p-5 transition hover:border-gray-300 hover:shadow-sm"
             >
+              {/* Header Card */}
               <div className="mb-3 flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <span
@@ -147,9 +164,11 @@ export function SectionTiket({
                   <span className="text-xs font-bold uppercase tracking-wider text-gray-500">
                     Tiket #{idx + 1}
                   </span>
+
                   <span className="rounded-md bg-gray-100 px-2 py-0.5 text-[10px] font-extrabold text-gray-700">
                     {t.name || "Tanpa Nama"}
                   </span>
+
                   {hasSold && (
                     <span className="rounded-md bg-blue-100 px-2 py-0.5 text-[10px] font-bold text-blue-800">
                       {soldCount} Terjual
@@ -162,7 +181,11 @@ export function SectionTiket({
                     <input
                       type="checkbox"
                       checked={t.is_active}
-                      onChange={(e) => updateTicket(idx, { is_active: e.target.checked })}
+                      onChange={(e) =>
+                        updateTicket(idx, {
+                          is_active: e.target.checked,
+                        })
+                      }
                       className="h-3.5 w-3.5 rounded text-[#7C3AED] focus:ring-[#7C3AED]"
                     />
                     <span>Aktif</span>
@@ -184,7 +207,9 @@ export function SectionTiket({
                 </div>
               </div>
 
+              {/* Inputs Grid */}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+                {/* Nama Tiket */}
                 <div className="sm:col-span-4">
                   <label className="mb-1 block text-[11px] font-bold text-gray-700">
                     Nama Tiket <span className="text-red-500">*</span>
@@ -192,12 +217,15 @@ export function SectionTiket({
                   <input
                     type="text"
                     value={t.name}
-                    onChange={(e) => updateTicket(idx, { name: e.target.value })}
+                    onChange={(e) =>
+                      updateTicket(idx, { name: e.target.value })
+                    }
                     placeholder="Contoh: VIP Standing"
                     className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-xs font-bold text-gray-900 outline-none transition focus:border-[#7C3AED] focus:ring-1 focus:ring-[#7C3AED]"
                   />
                 </div>
 
+                {/* Harga Tiket */}
                 <div className="sm:col-span-4">
                   <label className="mb-1 block text-[11px] font-bold text-gray-700">
                     Harga (IDR) <span className="text-red-500">*</span>
@@ -212,13 +240,16 @@ export function SectionTiket({
                       step={1000}
                       value={t.price}
                       onChange={(e) =>
-                        updateTicket(idx, { price: Math.max(0, Number(e.target.value)) })
+                        updateTicket(idx, {
+                          price: Math.max(0, Number(e.target.value)),
+                        })
                       }
                       className="w-full rounded-xl border border-gray-300 bg-white pl-9 pr-3 py-2 text-xs font-bold text-gray-900 outline-none transition focus:border-[#7C3AED] focus:ring-1 focus:ring-[#7C3AED]"
                     />
                   </div>
                 </div>
 
+                {/* Kuota Tiket */}
                 <div className="sm:col-span-4">
                   <div className="flex items-center justify-between">
                     <label className="mb-1 block text-[11px] font-bold text-gray-700">
@@ -236,7 +267,10 @@ export function SectionTiket({
                     value={t.quota}
                     onChange={(e) =>
                       updateTicket(idx, {
-                        quota: Math.max(hasSold ? soldCount : 1, Number(e.target.value)),
+                        quota: Math.max(
+                          hasSold ? soldCount : 1,
+                          Number(e.target.value)
+                        ),
                       })
                     }
                     className={`w-full rounded-xl border bg-white px-3 py-2 text-xs font-bold text-gray-900 outline-none transition focus:ring-1 ${
@@ -247,6 +281,24 @@ export function SectionTiket({
                   />
                 </div>
 
+                {/* Gate Masuk */}
+                <div className="sm:col-span-4">
+                  <label className="mb-1 block text-[11px] font-bold text-gray-700">
+                    Gate Masuk
+                  </label>
+                  <input
+                    type="text"
+                    value={t.gate ?? ""}
+                    onChange={(e) =>
+                      updateTicket(idx, { gate: e.target.value })
+                    }
+                    placeholder="Contoh: Gate 1"
+                    maxLength={100}
+                    className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-xs font-bold text-gray-900 outline-none transition focus:border-[#7C3AED] focus:ring-1 focus:ring-[#7C3AED]"
+                  />
+                </div>
+
+                {/* Mulai Penjualan */}
                 <div className="sm:col-span-4">
                   <label className="mb-1 block text-[11px] font-bold text-gray-700">
                     Mulai Penjualan
@@ -254,11 +306,14 @@ export function SectionTiket({
                   <input
                     type="datetime-local"
                     value={t.sale_start}
-                    onChange={(e) => updateTicket(idx, { sale_start: e.target.value })}
+                    onChange={(e) =>
+                      updateTicket(idx, { sale_start: e.target.value })
+                    }
                     className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-[11px] font-medium text-gray-800 outline-none transition focus:border-[#7C3AED]"
                   />
                 </div>
 
+                {/* Akhir Penjualan */}
                 <div className="sm:col-span-4">
                   <label className="mb-1 block text-[11px] font-bold text-gray-700">
                     Akhir Penjualan
@@ -266,11 +321,14 @@ export function SectionTiket({
                   <input
                     type="datetime-local"
                     value={t.sale_end}
-                    onChange={(e) => updateTicket(idx, { sale_end: e.target.value })}
+                    onChange={(e) =>
+                      updateTicket(idx, { sale_end: e.target.value })
+                    }
                     className="w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-[11px] font-medium text-gray-800 outline-none transition focus:border-[#7C3AED]"
                   />
                 </div>
 
+                {/* Warna Identifikasi */}
                 <div className="sm:col-span-4">
                   <label className="mb-1 block text-[11px] font-bold text-gray-700">
                     Warna Identifikasi
@@ -280,10 +338,14 @@ export function SectionTiket({
                       <button
                         key={zc.hex}
                         type="button"
-                        onClick={() => updateTicket(idx, { color: zc.hex })}
+                        onClick={() =>
+                          updateTicket(idx, { color: zc.hex })
+                        }
                         style={{ backgroundColor: zc.hex }}
                         className={`h-5 w-5 rounded-full border-2 transition cursor-pointer ${
-                          t.color === zc.hex ? "border-gray-900 scale-110" : "border-white"
+                          t.color === zc.hex
+                            ? "border-gray-900 scale-110"
+                            : "border-white"
                         }`}
                         title={zc.label}
                       />
@@ -291,6 +353,7 @@ export function SectionTiket({
                   </div>
                 </div>
 
+                {/* Deskripsi Tiket */}
                 <div className="sm:col-span-12">
                   <label className="mb-1 block text-[11px] font-bold text-gray-700">
                     Deskripsi & Keuntungan (Benefit) Tiket
@@ -298,7 +361,9 @@ export function SectionTiket({
                   <input
                     type="text"
                     value={t.description}
-                    onChange={(e) => updateTicket(idx, { description: e.target.value })}
+                    onChange={(e) =>
+                      updateTicket(idx, { description: e.target.value })
+                    }
                     placeholder="Contoh: Akses fast-track, free merchandise pack & numbered seating"
                     className="w-full rounded-xl border border-gray-200 bg-gray-50/50 px-3 py-2 text-xs text-gray-800 outline-none transition focus:border-[#7C3AED] focus:bg-white"
                   />

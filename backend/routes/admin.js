@@ -2,6 +2,7 @@ const express = require("express");
 const supabase = require("../config/database");
 const { verifyToken, requireAdmin } = require("../middleware/auth");
 const { sanitizeTerms } = require("../utils/terms");
+const bcrypt = require("bcryptjs");
 
 const router = express.Router();
 
@@ -18,6 +19,19 @@ function safeIso(d) {
   if (!d) return null;
   const parsed = new Date(d);
   return isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
+
+// GATE: rapikan input gate pada jenis tiket
+const MAX_GATE_LENGTH = 100;
+
+// undefined = tidak dikirim (jangan diubah), "" = dikosongkan
+function normalizeGate(value) {
+  if (value === undefined) return { gate: undefined };
+  const g = String(value ?? "").trim().replace(/\s+/g, " ");
+  if (g.length > MAX_GATE_LENGTH) {
+    return { error: `Gate maksimal ${MAX_GATE_LENGTH} karakter` };
+  }
+  return { gate: g || null };
 }
 
 function parseEventDescription(rawDescription) {
@@ -61,22 +75,22 @@ router.get("/events", async (req, res) => {
 // POST /api/admin/events -> tambah event + jenis tiket
 router.post("/events", async (req, res) => {
   const {
-  title,
-  category_id,
-  description,
-  syarat_ketentuan,
-  banner_url,
-  poster_url,
-  city,
-  venue,
-  venue_address,
-  location_info,
-  start_at,
-  end_at,
-  status,
-  tickets,
-  seating_layout,
-} = req.body;
+    title,
+    category_id,
+    description,
+    syarat_ketentuan,
+    banner_url,
+    poster_url,
+    city,
+    venue,
+    venue_address,
+    location_info,
+    start_at,
+    end_at,
+    status,
+    tickets,
+    seating_layout,
+  } = req.body;
 
   if (!title || !city || !start_at) {
     return res.status(400).json({ message: "Judul, kota, dan tanggal mulai wajib diisi" });
@@ -87,8 +101,16 @@ router.post("/events", async (req, res) => {
   const { terms, error: termsError } = sanitizeTerms(syarat_ketentuan);
 
   if (termsError) {
-  return res.status(400).json({ message: termsError });
-}
+    return res.status(400).json({ message: termsError });
+  }
+
+  // GATE: validasi gate di semua tiket sebelum event dibuat
+  for (const t of tickets) {
+    const { error: gateError } = normalizeGate(t.gate);
+    if (gateError) {
+      return res.status(400).json({ message: gateError });
+    }
+  }
 
   // Cari organizer milik admin ini, atau fallback ke organizer pertama
   let orgId = null;
@@ -167,6 +189,7 @@ router.post("/events", async (req, res) => {
     is_active: t.is_active !== undefined ? Boolean(t.is_active) : true,
     sale_start: safeIso(t.sale_start),
     sale_end: safeIso(t.sale_end),
+    gate: normalizeGate(t.gate).gate ?? null, // GATE
   }));
 
   const { error: tErr } = await supabase.from("ticket_types").insert(rows);
@@ -181,41 +204,41 @@ router.post("/events", async (req, res) => {
 
 // PATCH /api/admin/events/:id/status -> ubah status event
 router.patch("/events/:id/status", async (req, res) => {
-    const { status } = req.body;
-    const allowed = ["draft", "published", "cancelled", "finished"];
-  
-    if (!allowed.includes(status)) {
-      return res.status(400).json({ message: "Status tidak valid" });
-    }
-  
-    const { error } = await supabase
-      .from("events")
-      .update({ status })
-      .eq("id", req.params.id);
-  
-    if (error) {
-      return res.status(500).json({ message: "Gagal mengubah status", error: error.message });
-    }
-    res.json({ message: "Status berhasil diubah" });
-  });
-  
-  // DELETE /api/admin/events/:id -> hapus event
-  router.delete("/events/:id", async (req, res) => {
-    const { error } = await supabase
-      .from("events")
-      .delete()
-      .eq("id", req.params.id);
-  
-    if (error) {
-      return res.status(409).json({
-        message: "Event tidak bisa dihapus (kemungkinan sudah ada pesanan). Ubah statusnya jadi cancelled saja.",
-        error: error.message,
-      });
-    }
-    res.json({ message: "Event berhasil dihapus" });
-  });
+  const { status } = req.body;
+  const allowed = ["draft", "published", "cancelled", "finished"];
 
-  const multer = require("multer");
+  if (!allowed.includes(status)) {
+    return res.status(400).json({ message: "Status tidak valid" });
+  }
+
+  const { error } = await supabase
+    .from("events")
+    .update({ status })
+    .eq("id", req.params.id);
+
+  if (error) {
+    return res.status(500).json({ message: "Gagal mengubah status", error: error.message });
+  }
+  res.json({ message: "Status berhasil diubah" });
+});
+
+// DELETE /api/admin/events/:id -> hapus event
+router.delete("/events/:id", async (req, res) => {
+  const { error } = await supabase
+    .from("events")
+    .delete()
+    .eq("id", req.params.id);
+
+  if (error) {
+    return res.status(409).json({
+      message: "Event tidak bisa dihapus (kemungkinan sudah ada pesanan). Ubah statusnya jadi cancelled saja.",
+      error: error.message,
+    });
+  }
+  res.json({ message: "Event berhasil dihapus" });
+});
+
+const multer = require("multer");
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -263,7 +286,8 @@ router.get("/events/:id", async (req, res) => {
   const { data, error } = await supabase
     .from("events")
     .select(
-      "id, title, category_id, description, syarat_ketentuan, banner_url, poster_url, city, venue, venue_address, location_info, seating_layout, start_at, end_at, status, ticket_types(id, name, price, quota, sold, description, is_active, sale_start, sale_end)"
+      // GATE: kolom gate ditambahkan pada ticket_types(...)
+      "id, title, category_id, description, syarat_ketentuan, banner_url, poster_url, city, venue, venue_address, location_info, seating_layout, start_at, end_at, status, ticket_types(id, name, price, quota, sold, description, is_active, sale_start, sale_end, gate)"
     )
     .eq("id", req.params.id)
     .maybeSingle();
@@ -336,6 +360,16 @@ router.put("/events/:id", async (req, res) => {
     return res.status(400).json({ message: "Tanggal mulai tidak boleh kosong" });
   }
 
+  // GATE: validasi gate di semua tiket sebelum ada data yang diubah
+  if (Array.isArray(tickets)) {
+    for (const t of tickets) {
+      const { error: gateError } = normalizeGate(t.gate);
+      if (gateError) {
+        return res.status(400).json({ message: gateError });
+      }
+    }
+  }
+
   // Hanya perbarui field yang dikirimkan (jangan menimpa field yang tidak dikirim menjadi NULL)
   const changes = {};
   if (title !== undefined) changes.title = title;
@@ -359,14 +393,14 @@ router.put("/events/:id", async (req, res) => {
   if (poster_url !== undefined) changes.poster_url = poster_url;
 
   if (syarat_ketentuan !== undefined) {
-  const { terms, error: termsError } = sanitizeTerms(syarat_ketentuan);
+    const { terms, error: termsError } = sanitizeTerms(syarat_ketentuan);
 
-  if (termsError) {
-    return res.status(400).json({ message: termsError });
+    if (termsError) {
+      return res.status(400).json({ message: termsError });
+    }
+
+    changes.syarat_ketentuan = terms;
   }
-
-  changes.syarat_ketentuan = terms;
-}
 
   if (Object.keys(changes).length > 0) {
     const { error } = await supabase
@@ -388,6 +422,7 @@ router.put("/events/:id", async (req, res) => {
       const sale_end = safeIso(t.sale_end);
       const ticketDesc = t.description !== undefined ? (t.description || null) : undefined;
       const isActive = t.is_active !== undefined ? Boolean(t.is_active) : undefined;
+      const gate = normalizeGate(t.gate).gate; // GATE (undefined = tidak diubah)
 
       if (t.id) {
         const { data: cur } = await supabase
@@ -412,6 +447,7 @@ router.put("/events/:id", async (req, res) => {
         };
         if (ticketDesc !== undefined) ticketChanges.description = ticketDesc;
         if (isActive !== undefined) ticketChanges.is_active = isActive;
+        if (gate !== undefined) ticketChanges.gate = gate; // GATE
 
         await supabase
           .from("ticket_types")
@@ -430,6 +466,7 @@ router.put("/events/:id", async (req, res) => {
             is_active: isActive !== undefined ? isActive : true,
             sale_start,
             sale_end,
+            gate: gate !== undefined ? gate : null, // GATE
           });
       }
     }
@@ -438,5 +475,247 @@ router.put("/events/:id", async (req, res) => {
   res.json({ message: "Event berhasil diubah" });
 });
 
+// ==========================================
+// KELOLA PETUGAS (CRUD)
+// ==========================================
+
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const hhmm = (t) => (t ? String(t).slice(0, 5) : null);
+
+// Validasi field petugas. Hanya field yang dikirim yang diproses.
+// Mengembalikan { changes } atau { error, status }.
+async function buildPetugasChanges(body, excludeId = null) {
+  const { name, email, phone, gate, event_id, shift_name, shift_start, shift_end } =
+    body;
+  const changes = {};
+
+  if (name !== undefined) {
+    const n = String(name ?? "").trim();
+    if (!n) return { error: "Nama tidak boleh kosong", status: 400 };
+    changes.name = n;
+  }
+
+  if (email !== undefined) {
+    const e = String(email ?? "").trim().toLowerCase();
+    if (!EMAIL_RE.test(e)) {
+      return { error: "Format email tidak valid", status: 400 };
+    }
+
+    let query = supabase.from("users").select("id").eq("email", e);
+    if (excludeId) query = query.neq("id", excludeId);
+    const { data: dup, error: dupError } = await query.maybeSingle();
+
+    if (dupError) {
+      return { error: "Gagal memeriksa email", status: 500 };
+    }
+    if (dup) return { error: "Email sudah terdaftar", status: 409 };
+    changes.email = e;
+  }
+
+  if (phone !== undefined) {
+    changes.phone = String(phone ?? "").trim() || null;
+  }
+
+  if (gate !== undefined) {
+    const g = String(gate ?? "").trim();
+    if (g.length > 100) {
+      return { error: "Gate maksimal 100 karakter", status: 400 };
+    }
+    changes.gate = g || null;
+  }
+
+  if (shift_name !== undefined) {
+    const n = String(shift_name ?? "").trim();
+    if (n.length > 50) {
+      return { error: "Nama shift maksimal 50 karakter", status: 400 };
+    }
+    changes.shift_name = n || null;
+  }
+
+  if (shift_start !== undefined) {
+    if (!TIME_RE.test(String(shift_start))) {
+      return { error: "Jam mulai harus berformat HH:MM", status: 400 };
+    }
+    changes.shift_start = shift_start;
+  }
+
+  if (shift_end !== undefined) {
+    if (!TIME_RE.test(String(shift_end))) {
+      return { error: "Jam selesai harus berformat HH:MM", status: 400 };
+    }
+    changes.shift_end = shift_end;
+  }
+
+  if (
+    changes.shift_start !== undefined &&
+    changes.shift_start === changes.shift_end
+  ) {
+    return { error: "Jam mulai dan jam selesai tidak boleh sama", status: 400 };
+  }
+
+  if (event_id !== undefined) {
+    if (event_id === null || event_id === "") {
+      changes.event_id = null;
+    } else {
+      const { data: ev, error: evError } = await supabase
+        .from("events")
+        .select("id")
+        .eq("id", Number(event_id))
+        .maybeSingle();
+
+      if (evError) return { error: "Gagal memeriksa event", status: 500 };
+      if (!ev) return { error: "Event tidak ditemukan", status: 400 };
+      changes.event_id = ev.id;
+    }
+  }
+
+  return { changes };
+}
+
+// GET /api/admin/petugas -> daftar petugas
+router.get("/petugas", async (req, res) => {
+  const { data, error } = await supabase
+    .from("users")
+    .select(
+      "id, name, email, phone, gate, event_id, shift_name, shift_start, shift_end, events(title)"
+    )
+    .eq("role", "petugas")
+    .order("name", { ascending: true });
+
+  if (error) {
+    return res.status(500).json({
+      message: "Gagal mengambil data petugas",
+      error: error.message,
+    });
+  }
+
+  res.json(
+    (data || []).map((p) => ({
+      id: p.id,
+      name: p.name,
+      email: p.email,
+      phone: p.phone,
+      gate: p.gate,
+      event_id: p.event_id,
+      event_title: p.events?.title ?? null,
+      shift_name: p.shift_name,
+      shift_start: hhmm(p.shift_start),
+      shift_end: hhmm(p.shift_end),
+    }))
+  );
+});
+
+// POST /api/admin/petugas -> buat akun petugas baru
+router.post("/petugas", async (req, res) => {
+  try {
+    const { name, email, password } = req.body;
+
+    if (!name || !email) {
+      return res.status(400).json({ message: "Nama dan email wajib diisi" });
+    }
+    if (!password || String(password).length < 6) {
+      return res
+        .status(400)
+        .json({ message: "Password minimal 6 karakter" });
+    }
+
+    const { changes, error: vError, status } = await buildPetugasChanges(req.body);
+    if (vError) return res.status(status).json({ message: vError });
+
+    const password_hash = await bcrypt.hash(String(password), 10);
+
+    const { data, error } = await supabase
+      .from("users")
+      .insert({ ...changes, password_hash, role: "petugas" })
+      .select("id")
+      .single();
+
+    if (error) {
+      return res.status(500).json({
+        message: "Gagal membuat akun petugas",
+        error: error.message,
+      });
+    }
+
+    res.status(201).json({ message: "Petugas berhasil ditambahkan", id: data.id });
+  } catch (err) {
+    console.error("Create petugas error:", err);
+    res.status(500).json({ message: "Terjadi kesalahan pada server" });
+  }
+});
+
+// PATCH /api/admin/petugas/:id -> ubah data petugas
+router.patch("/petugas/:id", async (req, res) => {
+  try {
+    const { changes, error: vError, status } = await buildPetugasChanges(
+      req.body,
+      req.params.id
+    );
+    if (vError) return res.status(status).json({ message: vError });
+
+    // Reset password hanya jika diisi.
+    const { password } = req.body;
+    if (password !== undefined && String(password) !== "") {
+      if (String(password).length < 6) {
+        return res
+          .status(400)
+          .json({ message: "Password minimal 6 karakter" });
+      }
+      changes.password_hash = await bcrypt.hash(String(password), 10);
+    }
+
+    if (Object.keys(changes).length === 0) {
+      return res.status(400).json({ message: "Tidak ada data yang diubah" });
+    }
+
+    const { data, error } = await supabase
+      .from("users")
+      .update(changes)
+      .eq("id", req.params.id)
+      .eq("role", "petugas") // hanya akun petugas
+      .select("id")
+      .maybeSingle();
+
+    if (error) {
+      return res.status(500).json({
+        message: "Gagal menyimpan data petugas",
+        error: error.message,
+      });
+    }
+    if (!data) {
+      return res.status(404).json({ message: "Petugas tidak ditemukan" });
+    }
+
+    res.json({ message: "Data petugas berhasil disimpan" });
+  } catch (err) {
+    console.error("Update petugas error:", err);
+    res.status(500).json({ message: "Terjadi kesalahan pada server" });
+  }
+});
+
+// DELETE /api/admin/petugas/:id -> hapus akun petugas
+router.delete("/petugas/:id", async (req, res) => {
+  const { data, error } = await supabase
+    .from("users")
+    .delete()
+    .eq("id", req.params.id)
+    .eq("role", "petugas")
+    .select("id")
+    .maybeSingle();
+
+  if (error) {
+    return res.status(409).json({
+      message: "Petugas tidak bisa dihapus karena masih memiliki data terkait.",
+      error: error.message,
+    });
+  }
+  if (!data) {
+    return res.status(404).json({ message: "Petugas tidak ditemukan" });
+  }
+
+  res.json({ message: "Petugas berhasil dihapus" });
+});
 
 module.exports = router;

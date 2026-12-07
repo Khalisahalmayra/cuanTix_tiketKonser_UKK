@@ -10,6 +10,7 @@ export type TicketItem = {
   sale_end: string;
   is_active: boolean;
   color: string;
+  gate: string;
 };
 
 export type SeatingZone = {

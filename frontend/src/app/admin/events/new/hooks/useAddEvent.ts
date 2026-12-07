@@ -60,6 +60,7 @@ export function useAddEvent() {
       sale_end: "",
       is_active: true,
       color: "#7C3AED",
+      gate: ""
     },
     {
       id: "ticket-2",
@@ -71,6 +72,7 @@ export function useAddEvent() {
       sale_end: "",
       is_active: true,
       color: "#059669",
+      gate: ""
     },
   ]);
   const [ticketPresetMenuOpen, setTicketPresetMenuOpen] = useState(false);
@@ -224,6 +226,7 @@ export function useAddEvent() {
       sale_end: "",
       is_active: true,
       color: ZONE_COLORS[tickets.length % ZONE_COLORS.length].hex,
+      gate: "",
     };
     setTickets((prev) => [...prev, newTicket]);
   };
@@ -240,6 +243,7 @@ export function useAddEvent() {
       sale_end: "",
       is_active: true,
       color: preset.color,
+      gate: "",
     };
     setTickets((prev) => [...prev, newTicket]);
     setTicketPresetMenuOpen(false);
@@ -572,8 +576,13 @@ export function useAddEvent() {
           quota: Number(t.quota) || 0,
           description: t.description.trim(),
           is_active: t.is_active,
-          sale_start: t.sale_start ? new Date(t.sale_start).toISOString() : null,
-          sale_end: t.sale_end ? new Date(t.sale_end).toISOString() : null,
+          sale_start: t.sale_start
+            ? new Date(t.sale_start).toISOString()
+            : null,
+          sale_end: t.sale_end
+            ? new Date(t.sale_end).toISOString()
+            : null,
+          gate: t.gate.trim() || null,
         }));
 
       // 5. Submit Event to Backend

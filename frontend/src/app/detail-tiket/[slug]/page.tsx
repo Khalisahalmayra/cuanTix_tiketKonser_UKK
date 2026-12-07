@@ -36,6 +36,7 @@ type EventDetail = {
   city: string;
   venue: string;
   date: string; // ISO (start_at)
+  ended?: boolean; // true jika event sudah selesai (penjualan ditutup)
   category: string;
   organizer: string;
   tickets: TicketType[];
@@ -198,6 +199,7 @@ useEffect(() => {
   const prices = tickets.map((t) => t.price);
   const minPrice = prices.length ? Math.min(...prices) : 0;
   const totalAvailable = tickets.reduce((sum, t) => sum + Math.max(0, t.available), 0);
+  const ended = Boolean(event.ended);
 
   const lokasi = [event.venue, event.city].filter(Boolean).join(", ");
   const tanggal = formatEventDate(event.date);
@@ -418,18 +420,25 @@ useEffect(() => {
                   Harga Tiket Dimulai dari
                 </p>
                 <p className="text-sm">
-                  <i>{formatPrice(minPrice)}</i> | {totalAvailable} Tiket Tersedia
+                  <i>{formatPrice(minPrice)}</i> |{" "}
+                  {ended ? "Event telah berakhir" : `${totalAvailable} Tiket Tersedia`}
                 </p>
               </div>
 
               <button
                 onClick={() => router.push(`/checkout?event=${encodeURIComponent(event.slug)}`)}
-                disabled={totalAvailable === 0}
+                disabled={ended || totalAvailable === 0}
                 className="rounded-lg border border-pink-400 px-8 py-1.5 font-semibold text-pink-600 transition hover:bg-pink-50 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {totalAvailable === 0 ? "Habis" : "Beli Tiket"}
+                {ended ? "Event Berakhir" : totalAvailable === 0 ? "Habis" : "Beli Tiket"}
               </button>
             </div>
+
+            {ended && (
+              <p className="mx-5 mb-4 rounded-lg bg-gray-100 px-4 py-2.5 text-center text-sm font-semibold text-gray-600 md:mx-8">
+                Event ini telah berakhir. Penjualan tiket sudah ditutup.
+              </p>
+            )}
 
             {/* DETAIL EVENT */}
             <div className="space-y-3 px-7 pb-6 pt-1">
@@ -476,6 +485,7 @@ useEffect(() => {
               {visibleTickets.map((ticket) => {
                 const available = Math.max(0, ticket.available);
                 const soldOut = available === 0;
+                const closed = ended || soldOut;
                 const isHighlighted =
                   activeHighlight?.trim().toLowerCase() ===
                   ticket.name.trim().toLowerCase();
@@ -505,7 +515,11 @@ useEffect(() => {
                     <div className="min-w-0">
                       <p className="text-sm font-medium">{ticket.name}</p>
                       <p className="text-xs font-bold text-purple-800">
-                        {soldOut ? "Habis" : `${available} Kursi Tersisa`}
+                        {ended
+                          ? "Penjualan ditutup"
+                          : soldOut
+                          ? "Habis"
+                          : `${available} Kursi Tersisa`}
                       </p>
                     </div>
 
@@ -517,10 +531,10 @@ useEffect(() => {
                           `/checkout?event=${encodeURIComponent(event.slug)}&ticketId=${ticket.id}&ticket=${encodeURIComponent(ticket.name)}`
                         );
                       }}
-                      disabled={soldOut}
+                      disabled={closed}
                       className="rounded-full border border-purple-400 bg-pink-50 px-2 py-2 text-xs font-medium text-pink-600 transition hover:bg-purple-100 disabled:cursor-not-allowed disabled:opacity-50"
                     >
-                      {soldOut ? "Habis" : "Tersedia"}
+                      {ended ? "Berakhir" : soldOut ? "Habis" : "Tersedia"}
                     </button>
                   </div>
                 );

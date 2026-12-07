@@ -61,7 +61,8 @@ export function useEditEvent() {
   const [ticketPresetMenuOpen, setTicketPresetMenuOpen] = useState(false);
 
   // Section D: Pengaturan Denah Venue
-  const [layoutPreset, setLayoutPreset] = useState<SeatingPreset>("standing_seated");
+  const [layoutPreset, setLayoutPreset] =
+    useState<SeatingPreset>("standing_seated");
   const [selectedZoneId, setSelectedZoneId] = useState<string | null>(null);
   const [zones, setZones] = useState<SeatingZone[]>([]);
   const [customLayoutImage, setCustomLayoutImage] = useState<string | null>(null);
@@ -98,6 +99,7 @@ export function useEditEvent() {
     ticketsList: TicketItem[] = tickets
   ) => {
     setLayoutPreset(preset);
+
     if (preset === "standing_seated") {
       setZones([
         {
@@ -229,10 +231,13 @@ export function useEditEvent() {
     async function fetchEvent() {
       try {
         setLoading(true);
+
         const res = await fetch(`${API_BASE}/api/admin/events/${eventId}`, {
           credentials: "include",
         });
+
         const data = await res.json();
+
         if (!res.ok) {
           throw new Error(data.message || "Gagal memuat event.");
         }
@@ -253,20 +258,21 @@ export function useEditEvent() {
         const termsData = data.syarat_ketentuan;
 
         if (Array.isArray(termsData)) {
-          // Kompatibilitas dengan event lama yang masih berbentuk array
           setRequirements([]);
           setConditions(termsData);
         } else {
           setRequirements(
             Array.isArray(termsData?.syarat) ? termsData.syarat : []
           );
+
           setConditions(
             Array.isArray(termsData?.ketentuan) ? termsData.ketentuan : []
           );
         }
 
-        // Format tickets
+        // Format tickets, termasuk Gate dari database
         let loadedTickets: TicketItem[] = [];
+
         if (Array.isArray(data.ticket_types)) {
           loadedTickets = data.ticket_types.map(
             (
@@ -280,6 +286,7 @@ export function useEditEvent() {
                 sale_start?: string | null;
                 sale_end?: string | null;
                 is_active?: boolean;
+                gate?: string | null;
               },
               idx: number
             ) => ({
@@ -291,24 +298,29 @@ export function useEditEvent() {
               description: t.description || "",
               sale_start: toLocalInput(t.sale_start),
               sale_end: toLocalInput(t.sale_end),
-              is_active: t.is_active !== undefined ? Boolean(t.is_active) : true,
+              is_active:
+                t.is_active !== undefined ? Boolean(t.is_active) : true,
+              gate: t.gate || "",
               color: ZONE_COLORS[idx % ZONE_COLORS.length].hex,
             })
           );
+
           setTickets(loadedTickets);
         }
 
         // Format seating layout
         if (data.seating_layout && typeof data.seating_layout === "object") {
           const sl = data.seating_layout;
+
           if (sl.preset) setLayoutPreset(sl.preset);
+
           if (Array.isArray(sl.zones) && sl.zones.length > 0) {
             setZones(sl.zones);
             setSelectedZoneId(sl.zones[0].id);
           }
+
           if (sl.image_url) setCustomLayoutImage(sl.image_url);
         } else {
-          // Inisialisasi layout default jika event lama belum punya seating layout
           applyPresetLayout("standing_seated", loadedTickets);
         }
       } catch (err: unknown) {
@@ -323,6 +335,7 @@ export function useEditEvent() {
     }
 
     fetchEvent();
+
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [eventId]);
 
@@ -336,7 +349,9 @@ export function useEditEvent() {
         setIsCityOpen(false);
       }
     }
+
     document.addEventListener("mousedown", handleClickOutside);
+
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
@@ -374,15 +389,19 @@ export function useEditEvent() {
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
+
     if (!f) return;
+
     if (!["image/jpeg", "image/png", "image/webp"].includes(f.type)) {
       setErrorMessage("Format gambar poster harus JPG, PNG, atau WEBP.");
       return;
     }
+
     if (f.size > 2 * 1024 * 1024) {
       setErrorMessage("Ukuran file poster maksimal 2 MB.");
       return;
     }
+
     setErrorMessage("");
     setFile(f);
     setPreview(URL.createObjectURL(f));
@@ -395,21 +414,31 @@ export function useEditEvent() {
 
   const handleCustomImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
+
     if (!f) return;
-    if (!["image/jpeg", "image/png", "image/webp", "image/svg+xml"].includes(f.type)) {
+
+    if (
+      !["image/jpeg", "image/png", "image/webp", "image/svg+xml"].includes(
+        f.type
+      )
+    ) {
       setErrorMessage("Format file denah harus JPG, PNG, WEBP, atau SVG.");
       return;
     }
+
     if (f.size > 3 * 1024 * 1024) {
       setErrorMessage("Ukuran denah maksimal 3 MB.");
       return;
     }
+
     setCustomImageFile(f);
     setCustomLayoutImage(URL.createObjectURL(f));
   };
 
+  // Add empty ticket
   const addEmptyTicket = () => {
     const newId = `new-ticket-${Date.now()}`;
+
     const newTicket: TicketItem = {
       id: newId,
       name: `Kategori ${tickets.length + 1}`,
@@ -420,13 +449,17 @@ export function useEditEvent() {
       sale_start: "",
       sale_end: "",
       is_active: true,
+      gate: "",
       color: ZONE_COLORS[tickets.length % ZONE_COLORS.length].hex,
     };
+
     setTickets((prev) => [...prev, newTicket]);
   };
 
+  // Add preset ticket
   const addPresetTicket = (preset: (typeof TICKET_PRESETS)[0]) => {
     const newId = `new-ticket-${Date.now()}`;
+
     const newTicket: TicketItem = {
       id: newId,
       name: preset.name,
@@ -437,8 +470,10 @@ export function useEditEvent() {
       sale_start: "",
       sale_end: "",
       is_active: true,
+      gate: "",
       color: preset.color,
     };
+
     setTickets((prev) => [...prev, newTicket]);
     setTicketPresetMenuOpen(false);
   };
@@ -451,17 +486,25 @@ export function useEditEvent() {
 
   const confirmDeleteTicket = () => {
     if (!ticketToDelete) return;
-    setTickets((prev) => prev.filter((t) => t.id !== ticketToDelete.id));
+
+    setTickets((prev) =>
+      prev.filter((t) => t.id !== ticketToDelete.id)
+    );
+
     setZones((prev) =>
       prev.map((z) =>
-        z.ticketName === ticketToDelete.name ? { ...z, ticketName: "" } : z
+        z.ticketName === ticketToDelete.name
+          ? { ...z, ticketName: "" }
+          : z
       )
     );
+
     setTicketToDelete(null);
   };
 
   const addZone = () => {
     const newId = `zone-${Date.now()}`;
+
     const newZone: SeatingZone = {
       id: newId,
       name: `Zona Baru ${zones.length + 1}`,
@@ -474,6 +517,7 @@ export function useEditEvent() {
       height: 90,
       type: "standing",
     };
+
     setZones((prev) => [...prev, newZone]);
     setSelectedZoneId(newId);
   };
@@ -486,28 +530,38 @@ export function useEditEvent() {
 
   const confirmDeleteZone = () => {
     if (!zoneToDelete) return;
+
     setZones((prev) => prev.filter((z) => z.id !== zoneToDelete.id));
+
     if (selectedZoneId === zoneToDelete.id) {
       setSelectedZoneId(null);
     }
+
     setZoneToDelete(null);
   };
 
   const validateForm = () => {
     const errors: string[] = [];
+
     if (!title.trim()) errors.push("Judul event wajib diisi.");
     if (!city.trim()) errors.push("Kota event wajib dipilih.");
     if (!venue.trim()) errors.push("Nama venue / lokasi wajib diisi.");
     if (!startAt) errors.push("Tanggal & waktu mulai wajib diisi.");
+
     if (endAt && durationInfo && !durationInfo.isValid) {
       errors.push("Waktu selesai harus setelah waktu mulai.");
     }
+
     const validTickets = tickets.filter(
       (t) => t.name.trim() && Number(t.price) >= 0 && Number(t.quota) > 0
     );
+
     if (validTickets.length === 0) {
-      errors.push("Isi minimal 1 jenis tiket yang valid (nama, harga, kuota > 0).");
+      errors.push(
+        "Isi minimal 1 jenis tiket yang valid (nama, harga, kuota > 0)."
+      );
     }
+
     for (const t of tickets) {
       if (t.sold && t.quota < t.sold) {
         errors.push(
@@ -515,16 +569,19 @@ export function useEditEvent() {
         );
       }
     }
+
     return errors;
   };
 
   const handleTriggerSave = (action: "draft" | "publish") => {
     const errs = validateForm();
+
     if (errs.length > 0) {
       setErrorMessage(errs[0]);
       window.scrollTo({ top: 0, behavior: "smooth" });
       return;
     }
+
     setErrorMessage("");
     setSaveAction(action);
     setShowConfirmModal(true);
@@ -538,32 +595,43 @@ export function useEditEvent() {
     try {
       // 1. Upload Poster Baru jika dipilih
       let bannerUrl = currentBanner;
+
       if (file) {
         const fd = new FormData();
         fd.append("image", file);
+
         const upRes = await fetch(`${API_BASE}/api/admin/upload`, {
           method: "POST",
           credentials: "include",
           body: fd,
         });
+
         const upData = await upRes.json();
+
         if (!upRes.ok) {
-          throw new Error(upData.message || "Gagal mengunggah gambar poster");
+          throw new Error(
+            upData.message || "Gagal mengunggah gambar poster"
+          );
         }
+
         bannerUrl = upData.url;
       }
 
       // 2. Upload Custom Denah Baru jika dipilih
       let denahImageUrl = customLayoutImage;
+
       if (customImageFile) {
         const fd = new FormData();
         fd.append("image", customImageFile);
+
         const denahUp = await fetch(`${API_BASE}/api/admin/upload`, {
           method: "POST",
           credentials: "include",
           body: fd,
         });
+
         const denahData = await denahUp.json();
+
         if (denahUp.ok && denahData.url) {
           denahImageUrl = denahData.url;
         }
@@ -571,6 +639,7 @@ export function useEditEvent() {
 
       // 3. Prepare Seating Layout Data
       const svgString = generateSvgString(zones);
+
       const seatingLayoutData = {
         preset: layoutPreset,
         zones: zones.map((z) => ({
@@ -590,7 +659,7 @@ export function useEditEvent() {
         image_url: denahImageUrl || null,
       };
 
-      // 4. Prepare Tickets Data
+      // 4. Prepare Tickets Data, termasuk Gate
       const validTickets = tickets
         .filter((t) => t.name.trim() && Number(t.quota) > 0)
         .map((t) => ({
@@ -600,8 +669,13 @@ export function useEditEvent() {
           quota: Number(t.quota) || 0,
           description: t.description.trim(),
           is_active: t.is_active,
-          sale_start: t.sale_start ? new Date(t.sale_start).toISOString() : null,
-          sale_end: t.sale_end ? new Date(t.sale_end).toISOString() : null,
+          gate: t.gate?.trim() || null,
+          sale_start: t.sale_start
+            ? new Date(t.sale_start).toISOString()
+            : null,
+          sale_end: t.sale_end
+            ? new Date(t.sale_end).toISOString()
+            : null,
         }));
 
       // 5. Submit Event Update ke Backend (PUT)
@@ -636,8 +710,11 @@ export function useEditEvent() {
       });
 
       const data = await res.json();
+
       if (!res.ok) {
-        throw new Error(data.message || "Gagal memperbarui event di database.");
+        throw new Error(
+          data.message || "Gagal memperbarui event di database."
+        );
       }
 
       setSuccessToast(

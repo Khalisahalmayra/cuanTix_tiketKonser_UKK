@@ -490,7 +490,7 @@ function PembayaranContent() {
               <div className="rounded-xl border border-gray-100 bg-gray-50/50 p-3.5">
                 <span className="text-xs text-gray-500">Nama Lengkap</span>
                 <p className="mt-1 font-semibold text-gray-900">
-                  {order.customer_name || "Customer CuanTix"}
+                  {order.customer_name || "-"}
                 </p>
               </div>
 

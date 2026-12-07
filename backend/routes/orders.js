@@ -2,6 +2,7 @@ const express = require("express");
 const supabase = require("../config/database");
 const { verifyToken } = require("../middleware/auth");
 const midtrans = require("../services/midtrans");
+const { isEventEnded } = require("../utils/eventSale");
 
 const router = express.Router();
 
@@ -9,6 +10,27 @@ const makeCode = () =>
   "CTX-" +
   Date.now().toString(36).toUpperCase() +
   Math.random().toString(36).slice(2, 6).toUpperCase();
+
+// Data akun pembeli dari database (tidak bergantung pada isi session).
+async function getBuyer(userId) {
+  const { data } = await supabase
+    .from("users")
+    .select("name, email, phone")
+    .eq("id", userId)
+    .maybeSingle();
+  return data || {};
+}
+
+// Gate pada tiket; jika kosong, pakai gate bawaan jenis tiketnya.
+function withGate(ticketRows, orderItems) {
+  const gateByItem = new Map(
+    (orderItems || []).map((it) => [it.id, it.ticket_types?.gate || null])
+  );
+  return (ticketRows || []).map((t) => ({
+    ...t,
+    gate: t.gate || gateByItem.get(t.order_item_id) || null,
+  }));
+}
 
 /**
  * Fulfill an order when payment is confirmed (settlement/capture)
@@ -59,6 +81,14 @@ async function fulfillOrder(order, paymentType = "midtrans") {
 
   // 3. Generate e-tickets di tabel tickets dan update sold di ticket_types
   for (const item of items) {
+    // Gate bawaan mengikuti jenis tiket (jika sudah diatur admin).
+    const { data: typeInfo } = await supabase
+      .from("ticket_types")
+      .select("gate")
+      .eq("id", item.ticket_type_id)
+      .maybeSingle();
+    const defaultGate = typeInfo?.gate || null;
+
     // Cek apakah tiket sudah pernah digenerate untuk item ini
     const { data: existingTickets } = await supabase
       .from("tickets")
@@ -80,6 +110,7 @@ async function fulfillOrder(order, paymentType = "midtrans") {
           ticket_code: ticketCode,
           holder_name: defaultHolderName,
           is_used: false,
+          gate: defaultGate,
         });
       }
 
@@ -210,7 +241,7 @@ router.post("/", async (req, res) => {
   // Ambil data event
   const { data: event, error: eErr } = await supabase
     .from("events")
-    .select("id, title, city, venue, status")
+    .select("id, title, city, venue, status, start_at, end_at")
     .eq("id", event_id)
     .maybeSingle();
 
@@ -220,6 +251,13 @@ router.post("/", async (req, res) => {
 
   if (event.status !== "published") {
     return res.status(400).json({ message: "Event belum dibuka untuk pemesanan" });
+  }
+
+  // Penjualan otomatis ditutup setelah event selesai, walau admin belum menutup event.
+  if (isEventEnded(event)) {
+    return res.status(400).json({
+      message: "Event sudah berakhir. Penjualan tiket telah ditutup.",
+    });
   }
 
   let total = 0;
@@ -262,18 +300,23 @@ router.post("/", async (req, res) => {
   const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
 
   // Data pemesan (dari input atau akun login)
+  // Yang disimpan adalah data asli pembeli, tanpa nilai contoh.
+  const buyer = await getBuyer(req.user.id);
   const custName =
     (customer_details && customer_details.name) ||
+    buyer.name ||
     req.user.name ||
-    "Customer CuanTix";
+    null;
   const custEmail =
     (customer_details && customer_details.email) ||
+    buyer.email ||
     req.user.email ||
-    "customer@cuantix.com";
+    null;
   const custPhone =
     (customer_details && customer_details.phone) ||
+    buyer.phone ||
     req.user.phone ||
-    "";
+    null;
 
   // 2. Simpan order ke database
   const insertPayload = {
@@ -300,6 +343,7 @@ router.post("/", async (req, res) => {
     .maybeSingle();
 
   if (oErr1) {
+    console.warn("Insert pesanan dengan data pemesan gagal:", oErr1.message);
     // Fallback jika kolom customer belum ada
     const { data: orderFallback, error: oErr2 } = await supabase
       .from("orders")
@@ -334,10 +378,11 @@ router.post("/", async (req, res) => {
       const snapResult = await midtrans.createSnapTransaction({
         orderId: orderCode,
         grossAmount: total,
+        // Midtrans mewajibkan nama/email, jadi diberi cadangan hanya untuk dikirim ke sana.
         customerDetails: {
-          name: custName,
-          email: custEmail,
-          phone: custPhone,
+          name: custName || "Customer CuanTix",
+          email: custEmail || "customer@cuantix.com",
+          phone: custPhone || "",
         },
         itemDetails: midtransItemDetails,
       });
@@ -396,7 +441,7 @@ router.get("/:code", async (req, res) => {
   const { data, error } = await supabase
     .from("orders")
     .select(
-      "id, order_code, total_amount, status, expires_at, created_at, events(id, title, slug, banner_url, poster_url, city, venue, start_at, end_at), order_items(id, quantity, unit_price, ticket_type_id, ticket_types(id, name, description))"
+      "id, order_code, total_amount, status, expires_at, created_at, events(id, title, slug, banner_url, poster_url, city, venue, start_at, end_at), order_items(id, quantity, unit_price, ticket_type_id, ticket_types(id, name, description, gate))"
     )
     .eq("order_code", req.params.code)
     .eq("user_id", req.user.id)
@@ -427,6 +472,28 @@ router.get("/:code", async (req, res) => {
     // abaikan jika kolom belum ada
   }
 
+  // Lengkapi data pemesan dari akun pembeli jika belum tersimpan di pesanan.
+  if (!data.customer_name || !data.customer_email || !data.customer_phone) {
+    const buyer = await getBuyer(req.user.id);
+    data.customer_name = data.customer_name || buyer.name || null;
+    data.customer_email = data.customer_email || buyer.email || null;
+    data.customer_phone = data.customer_phone || buyer.phone || null;
+
+    // Simpan balik supaya pesanan ini tidak kosong lagi.
+    try {
+      await supabase
+        .from("orders")
+        .update({
+          customer_name: data.customer_name,
+          customer_email: data.customer_email,
+          customer_phone: data.customer_phone,
+        })
+        .eq("id", data.id);
+    } catch {
+      // abaikan jika kolom belum ada
+    }
+  }
+
   // Jika tiket sudah dibayar, ambil data tiket yang telah digenerate
   let tickets = [];
   if (data.status === "paid") {
@@ -434,7 +501,7 @@ router.get("/:code", async (req, res) => {
     if (itemIds.length > 0) {
       let { data: ticketRows } = await supabase
         .from("tickets")
-        .select("id, ticket_code, holder_name, is_used, used_at, order_item_id")
+        .select("id, ticket_code, holder_name, is_used, used_at, order_item_id, gate, section, seat")
         .in("order_item_id", itemIds);
 
       // Jika order berstatus paid tetapi tiket belum ter-generate, generate sekarang
@@ -442,12 +509,12 @@ router.get("/:code", async (req, res) => {
         await fulfillOrder(data);
         const { data: retryRows } = await supabase
           .from("tickets")
-          .select("id, ticket_code, holder_name, is_used, used_at, order_item_id")
+          .select("id, ticket_code, holder_name, is_used, used_at, order_item_id, gate, section, seat")
           .in("order_item_id", itemIds);
         ticketRows = retryRows;
       }
 
-      tickets = ticketRows || [];
+      tickets = withGate(ticketRows, data.order_items);
     }
   }
 
@@ -464,7 +531,7 @@ router.post("/:code/confirm", async (req, res) => {
   const { data: order, error } = await supabase
     .from("orders")
     .select(
-      "id, order_code, user_id, total_amount, status, expires_at, created_at, events(id, title, slug, banner_url, poster_url, city, venue, start_at), order_items(id, quantity, unit_price, ticket_type_id, ticket_types(id, name))"
+      "id, order_code, user_id, total_amount, status, expires_at, created_at, events(id, title, slug, banner_url, poster_url, city, venue, start_at), order_items(id, quantity, unit_price, ticket_type_id, ticket_types(id, name, gate))"
     )
     .eq("order_code", req.params.code)
     .eq("user_id", req.user.id)
@@ -485,9 +552,9 @@ router.post("/:code/confirm", async (req, res) => {
   if (itemIds.length > 0) {
     const { data: ticketRows } = await supabase
       .from("tickets")
-      .select("id, ticket_code, holder_name, is_used, used_at, order_item_id")
+      .select("id, ticket_code, holder_name, is_used, used_at, order_item_id, gate, section, seat")
       .in("order_item_id", itemIds);
-    tickets = ticketRows || [];
+    tickets = withGate(ticketRows, order.order_items);
   }
 
   res.json({
@@ -558,7 +625,7 @@ router.post("/:code/snap-token", async (req, res) => {
   const { data: order, error } = await supabase
     .from("orders")
     .select(
-      "id, order_code, total_amount, status, expires_at, events(title), order_items(id, quantity, unit_price, ticket_types(id, name))"
+      "id, order_code, total_amount, status, expires_at, events(title, start_at, end_at), order_items(id, quantity, unit_price, ticket_types(id, name))"
     )
     .eq("order_code", req.params.code)
     .eq("user_id", req.user.id)
@@ -571,6 +638,13 @@ router.post("/:code/snap-token", async (req, res) => {
   if (order.status !== "pending") {
     return res.status(400).json({
       message: `Pesanan sudah berstatus ${order.status}, tidak dapat melakukan pembayaran.`,
+    });
+  }
+
+  // Pesanan belum dibayar untuk event yang sudah berakhir tidak boleh dibayar lagi.
+  if (isEventEnded(order.events)) {
+    return res.status(400).json({
+      message: "Event sudah berakhir. Pesanan ini tidak dapat dibayar.",
     });
   }
 
@@ -595,13 +669,15 @@ router.post("/:code/snap-token", async (req, res) => {
       name: `${order.events?.title || "Event"} - ${it.ticket_types?.name || "Tiket"}`.slice(0, 50),
     }));
 
+    const buyer = await getBuyer(req.user.id);
+
     const snapResult = await midtrans.createSnapTransaction({
       orderId: order.order_code,
       grossAmount: order.total_amount,
       customerDetails: {
-        name: req.user.name || "Customer",
-        email: req.user.email || "customer@cuantix.com",
-        phone: req.user.phone || "",
+        name: buyer.name || req.user.name || "Customer",
+        email: buyer.email || req.user.email || "customer@cuantix.com",
+        phone: buyer.phone || req.user.phone || "",
       },
       itemDetails,
     });

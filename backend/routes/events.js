@@ -1,6 +1,6 @@
-
 const express = require("express");
 const supabase = require("../config/database");
+const { isEventEnded } = require("../utils/eventSale");
 
 const router = express.Router();
 
@@ -28,7 +28,7 @@ router.get("/", async (req, res) => {
   const { data, error } = await supabase
     .from("events")
     .select(
-      "id, title, slug, banner_url, poster_url, city, venue, start_at, created_at, categories(name), organizers(name), ticket_types(price, quota, sold)"
+      "id, title, slug, banner_url, poster_url, city, venue, start_at, end_at, created_at, categories(name), organizers(name), ticket_types(price, quota, sold)"
     )
     .eq("status", "published");
 
@@ -45,6 +45,7 @@ router.get("/", async (req, res) => {
     const max = prices.length ? Math.max(...prices) : 0;
     const available = tipe.reduce((s, t) => s + (t.quota - t.sold), 0);
     const soldCount = tipe.reduce((s, t) => s + t.sold, 0);
+    const ended = isEventEnded(e);
 
     return {
       id: String(e.id),
@@ -57,9 +58,11 @@ router.get("/", async (req, res) => {
       organizer: e.organizers?.name || "",
       category: e.categories?.name || "",
       price: min === max ? rupiah(min) : `${rupiah(min)} - ${rupiah(max)}`,
-      tickets: `${available} Tiket Tersedia`,
+      tickets: ended ? "Event Telah Berakhir" : `${available} Tiket Tersedia`,
+      ended,
       soldCount,
       date: e.start_at,
+      end_at: e.end_at,
       createdAt: e.created_at,
     };
   });
@@ -99,6 +102,8 @@ router.get("/:slug", async (req, res) => {
     }
   }
 
+  const ended = isEventEnded(data);
+
   res.json({
     id: data.id,
     slug: data.slug,
@@ -112,6 +117,7 @@ router.get("/:slug", async (req, res) => {
     location_info: data.location_info || metadata.location_info || "",
     date: data.start_at,
     end_at: data.end_at,
+    ended, // true jika event sudah selesai: penjualan tiket ditutup
     category: data.categories?.name || "",
     organizer: data.organizers?.name || "",
 
@@ -131,7 +137,7 @@ router.get("/:slug", async (req, res) => {
           id: t.id,
           name: t.name,
           price: t.price,
-          available: t.quota - t.sold,
+          available: ended ? 0 : t.quota - t.sold,
           sold: t.sold,
           description: t.description !== null && t.description !== undefined ? t.description : (meta.description || null),
           sale_start: t.sale_start,

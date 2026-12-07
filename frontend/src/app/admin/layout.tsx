@@ -10,6 +10,7 @@ import {
   Calendar,
   FileCheck2,
   Globe,
+  Users,
   LogOut,
 } from "lucide-react";
 
@@ -92,6 +93,7 @@ export default function AdminLayout({
     pathname === "/admin" || pathname === "/admin/dashboard";
   const isEventsActive = pathname.startsWith("/admin/events");
   const isSubmissionsActive = pathname.startsWith("/admin/pengajuan-event");
+  const isPetugasActive = pathname.startsWith("/admin/petugas");
 
   return (
     <div className="flex min-h-screen bg-slate-50/70 text-slate-900">
@@ -172,6 +174,22 @@ export default function AdminLayout({
               />
               <span>Pengajuan Event</span>
             </Link>
+
+            <Link
+  href="/admin/petugas"
+  className={`flex items-center gap-3 rounded-xl px-3.5 py-2.5 transition-all ${
+    isPetugasActive
+      ? "bg-purple-600/35 text-white font-bold shadow-xs border-l-4 border-[#7C3AED]"
+      : "text-purple-200/70 hover:bg-white/10 hover:text-white border-l-4 border-transparent"
+  }`}
+>
+  <Users
+    className={`h-4 w-4 shrink-0 ${
+      isPetugasActive ? "text-purple-300" : "text-purple-300/70"
+    }`}
+  />
+  <span>Kelola Petugas</span>
+</Link>
 
             <div className="my-4 border-t border-purple-800/40" />
 

@@ -217,6 +217,224 @@ router.get("/my", verifyToken, async (req, res) => {
   }
 });
 
+
+// CUSTOMER: mengedit pengajuan yang diminta revisi oleh admin
+router.patch("/:id/edit", verifyToken, async (req, res) => {
+  try {
+    if (req.user.role !== "customer") {
+      return res.status(403).json({
+        message: "Akses hanya untuk customer",
+      });
+    }
+
+    const {
+      title,
+      description,
+      poster_url,
+      banner_url,
+      category_id,
+      city,
+      venue,
+      venue_address,
+      location_info,
+      start_at,
+      end_at,
+      seating_layout,
+      ticket_types,
+      syarat_ketentuan,
+    } = req.body;
+
+    if (
+      !title ||
+      !start_at ||
+      !Array.isArray(ticket_types) ||
+      ticket_types.length === 0
+    ) {
+      return res.status(400).json({
+        message: "Nama event, tanggal mulai, dan minimal satu jenis tiket wajib diisi",
+      });
+    }
+
+    const invalidTicket = ticket_types.some(
+      (ticket) =>
+        !ticket.name ||
+        !Number.isInteger(Number(ticket.price)) ||
+        Number(ticket.price) < 0 ||
+        !Number.isInteger(Number(ticket.quota)) ||
+        Number(ticket.quota) <= 0
+    );
+
+    if (invalidTicket) {
+      return res.status(400).json({
+        message: "Data jenis tiket tidak valid",
+      });
+    }
+
+    const { terms, error: termsError } = sanitizeTerms(syarat_ketentuan);
+
+    if (termsError) {
+      return res.status(400).json({
+        message: termsError,
+      });
+    }
+
+    // Pastikan pengajuan milik customer dan sedang membutuhkan revisi
+    const { data: existing, error: fetchError } = await supabase
+      .from("event_submissions")
+      .select("id")
+      .eq("id", req.params.id)
+      .eq("user_id", req.user.id)
+      .eq("status", "needs_revision")
+      .maybeSingle();
+
+    if (fetchError) throw fetchError;
+
+    if (!existing) {
+      return res.status(404).json({
+        message: "Pengajuan tidak ditemukan atau tidak sedang membutuhkan revisi",
+      });
+    }
+
+    // Ambil jenis tiket lama
+    const { data: oldTickets, error: oldTicketsError } = await supabase
+      .from("event_submission_ticket_types")
+      .select("id")
+      .eq("submission_id", existing.id);
+
+    if (oldTicketsError) throw oldTicketsError;
+
+    // Simpan jenis tiket baru
+    const newTickets = ticket_types.map((ticket) => ({
+      submission_id: existing.id,
+      name: ticket.name,
+      price: Number(ticket.price),
+      quota: Number(ticket.quota),
+      sale_start: ticket.sale_start || null,
+      sale_end: ticket.sale_end || null,
+      description: ticket.description || null,
+    }));
+
+    const { data: insertedTickets, error: insertTicketError } =
+      await supabase
+        .from("event_submission_ticket_types")
+        .insert(newTickets)
+        .select("id");
+
+    if (insertTicketError) throw insertTicketError;
+
+    // Perbarui data pengajuan
+    const { data: updatedSubmission, error: updateError } = await supabase
+      .from("event_submissions")
+      .update({
+        title,
+        description: description || null,
+        poster_url: poster_url || null,
+        banner_url: banner_url || null,
+        category_id: category_id || null,
+        city: city || null,
+        venue: venue || null,
+        venue_address: venue_address || null,
+        location_info: location_info || null,
+        start_at,
+        end_at: end_at || null,
+        seating_layout: seating_layout || null,
+        syarat_ketentuan: terms,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", existing.id)
+      .eq("user_id", req.user.id)
+      .eq("status", "needs_revision")
+      .select()
+      .maybeSingle();
+
+    if (updateError || !updatedSubmission) {
+      // Bersihkan jenis tiket baru jika update gagal
+      if (insertedTickets?.length) {
+        await supabase
+          .from("event_submission_ticket_types")
+          .delete()
+          .in(
+            "id",
+            insertedTickets.map((ticket) => ticket.id)
+          );
+      }
+
+      if (updateError) throw updateError;
+
+      return res.status(409).json({
+        message: "Pengajuan sudah berubah atau tidak dapat diedit",
+      });
+    }
+
+    // Hapus jenis tiket lama setelah data baru berhasil disimpan
+    const oldTicketIds = (oldTickets || []).map((ticket) => ticket.id);
+
+    if (oldTicketIds.length > 0) {
+      const { error: deleteError } = await supabase
+        .from("event_submission_ticket_types")
+        .delete()
+        .in("id", oldTicketIds);
+
+      if (deleteError) throw deleteError;
+    }
+
+    return res.json({
+      message: "Pengajuan berhasil diperbarui",
+      data: updatedSubmission,
+    });
+  } catch (error) {
+    console.error("Edit submission error:", error.message);
+
+    return res.status(500).json({
+      message: "Gagal memperbarui pengajuan event",
+    });
+  }
+});
+
+// CUSTOMER: mengirim ulang pengajuan setelah revisi
+router.patch("/:id/resubmit", verifyToken, async (req, res) => {
+  try {
+    if (req.user.role !== "customer") {
+      return res.status(403).json({
+        message: "Akses hanya untuk customer",
+      });
+    }
+
+    const { data: submission, error } = await supabase
+      .from("event_submissions")
+      .update({
+        status: "pending_review",
+        reviewed_by: null,
+        reviewed_at: null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", req.params.id)
+      .eq("user_id", req.user.id)
+      .eq("status", "needs_revision")
+      .select()
+      .maybeSingle();
+
+    if (error) throw error;
+
+    if (!submission) {
+      return res.status(404).json({
+        message: "Pengajuan tidak ditemukan atau tidak dapat dikirim ulang",
+      });
+    }
+
+    return res.json({
+      message: "Pengajuan berhasil dikirim ulang dan menunggu pemeriksaan admin",
+      data: submission,
+    });
+  } catch (error) {
+    console.error("Resubmit submission error:", error.message);
+
+    return res.status(500).json({
+      message: "Gagal mengirim ulang pengajuan event",
+    });
+  }
+});
+
 // ADMIN: melihat semua pengajuan
 router.get("/", verifyToken, requireAdmin, async (req, res) => {
   try {

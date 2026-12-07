@@ -6,7 +6,7 @@ import { PetugasProfile } from "@/types/petugas";
  * Semua data di file ini palsu — cuma untuk mengecek tampilan tanpa backend.
  * Matikan (hapus / set false) kalau backend sudah siap.
  */
-export const USE_MOCK = process.env.NEXT_PUBLIC_USE_MOCK === "true";
+export const USE_MOCK = process.env.NEXT_PUBLIC_USE_MOCK === "false";
 
 const wait = (ms = 500) => new Promise<void>((r) => setTimeout(r, ms));
 
