@@ -1,50 +1,149 @@
+
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
-const STORAGE_KEY = "cuantix:wishlist";
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
 
-function readIds(): string[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    const parsed: unknown = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed)
-      ? parsed.filter((x): x is string => typeof x === "string")
-      : [];
-  } catch {
-    return [];
-  }
-}
+type WishlistItem = {
+  id: number;
+  event_id: number;
+  created_at?: string;
+};
 
-function writeIds(ids: string[]): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(ids));
-  } catch {
-    // storage penuh / diblokir — abaikan
-  }
-}
+type WishlistResponse = {
+  message?: string;
+  data?: WishlistItem[];
+};
 
-/**
- * Wishlist per event.
- * Sementara disimpan di localStorage. TODO: kalau user sudah login,
- * panggil API backend (Supabase) di dalam `toggle` dan baca status awalnya dari API.
- */
 export function useWishlist(eventId: string) {
-  const [wishlisted, setWishlisted] = useState<boolean>(false);
+  const [wishlisted, setWishlisted] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const updating = useRef(false);
 
-  // Dibaca di useEffect supaya tidak bentrok dengan render di server (hydration)
+  // Ambil status wishlist dari database
   useEffect(() => {
-    setWishlisted(readIds().includes(eventId));
+    let active = true;
+
+    async function fetchWishlist() {
+      setLoading(true);
+
+      try {
+        const response = await fetch(`${API_URL}/api/wishlists`, {
+          method: "GET",
+          credentials: "include",
+          headers: {
+            "Content-Type": "application/json",
+          },
+        });
+
+        if (!response.ok) {
+          throw new Error("Gagal mengambil data wishlist.");
+        }
+
+        const result: WishlistResponse = await response.json();
+
+        const isWishlisted = (result.data ?? []).some(
+          (item) => String(item.event_id) === String(eventId)
+        );
+
+        if (active) {
+          setWishlisted(isWishlisted);
+        }
+      } catch (error) {
+        console.error("Fetch wishlist error:", error);
+
+        if (active) {
+          setWishlisted(false);
+        }
+      } finally {
+        if (active) {
+          setLoading(false);
+        }
+      }
+    }
+
+    if (eventId) {
+      fetchWishlist();
+    } else {
+      setLoading(false);
+    }
+
+    return () => {
+      active = false;
+    };
   }, [eventId]);
 
-  /** Mengembalikan status baru (true = ditambahkan, false = dihapus) */
+  /**
+   * Toggle wishlist.
+   * Mengembalikan status baru secara langsung agar tetap kompatibel
+   * dengan WishlistButton.tsx yang sudah ada.
+   */
   const toggle = useCallback((): boolean => {
-    const ids = readIds();
-    const has = ids.includes(eventId);
-    writeIds(has ? ids.filter((id) => id !== eventId) : [...ids, eventId]);
-    setWishlisted(!has);
-    return !has;
-  }, [eventId]);
+    if (!eventId || loading || updating.current) {
+      return wishlisted;
+    }
 
-  return { wishlisted, toggle };
+    const previousStatus = wishlisted;
+    const nextStatus = !previousStatus;
+    const numericEventId = Number(eventId);
+
+    if (!Number.isInteger(numericEventId) || numericEventId <= 0) {
+      console.error("Event ID tidak valid:", eventId);
+      return previousStatus;
+    }
+
+    // Update UI terlebih dahulu
+    setWishlisted(nextStatus);
+    updating.current = true;
+
+    async function updateWishlist() {
+      try {
+        const response = await fetch(
+          nextStatus
+            ? `${API_URL}/api/wishlists`
+            : `${API_URL}/api/wishlists/${numericEventId}`,
+          {
+            method: nextStatus ? "POST" : "DELETE",
+            credentials: "include",
+            headers: {
+              "Content-Type": "application/json",
+            },
+            ...(nextStatus
+              ? {
+                  body: JSON.stringify({
+                    event_id: numericEventId,
+                  }),
+                }
+              : {}),
+          }
+        );
+
+        if (!response.ok) {
+          const result = await response.json().catch(() => null);
+
+          throw new Error(
+            result?.message || "Gagal memperbarui wishlist."
+          );
+        }
+      } catch (error) {
+        console.error("Update wishlist error:", error);
+
+        // Kembalikan status jika API gagal
+        setWishlisted(previousStatus);
+      } finally {
+        updating.current = false;
+      }
+    }
+
+    updateWishlist();
+
+    return nextStatus;
+  }, [eventId, loading, wishlisted]);
+
+  return {
+    wishlisted,
+    toggle,
+    loading,
+  };
 }

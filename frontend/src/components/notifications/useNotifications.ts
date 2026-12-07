@@ -1,89 +1,198 @@
+
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { NOTIFICATIONS, type NotificationView } from "./data";
+import type { NotificationType, NotificationView } from "./data";
 
-/**
- * Status dibaca / dihapus disimpan sementara di localStorage dan disinkronkan
- * antar komponen (bell di navbar + halaman notifikasi).
- * TODO: kalau sudah pakai backend, ganti load/save dengan panggilan API.
- */
-
-const STORAGE_KEY = "cuantix:notifications";
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
 const CHANGE_EVENT = "cuantix:notifications-change";
 
-type Stored = { read: string[]; removed: string[] };
+type ApiNotification = {
+  id: number | string;
+  type: NotificationType;
+  title: string;
+  message: string;
+  href?: string | null;
+  is_read: boolean;
+  created_at: string;
+};
 
-const EMPTY: Stored = { read: [], removed: [] };
+type ApiResponse = {
+  message?: string;
+  data?: ApiNotification[];
+};
 
-function toStringArray(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((x): x is string => typeof x === "string") : [];
+function formatTime(dateString: string): string {
+  const date = new Date(dateString);
+
+  if (Number.isNaN(date.getTime())) return "";
+
+  const diff = Date.now() - date.getTime();
+  const minutes = Math.floor(diff / 60000);
+  const hours = Math.floor(diff / 3600000);
+  const days = Math.floor(diff / 86400000);
+
+  if (minutes < 1) return "Baru saja";
+  if (minutes < 60) return `${minutes} menit lalu`;
+  if (hours < 24) return `${hours} jam lalu`;
+  if (days === 1) return "Kemarin";
+  if (days < 7) return `${days} hari lalu`;
+
+  return date.toLocaleDateString("id-ID", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
 }
 
-function load(): Stored {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    const parsed = raw ? JSON.parse(raw) : {};
-    return { read: toStringArray(parsed?.read), removed: toStringArray(parsed?.removed) };
-  } catch {
-    return EMPTY;
-  }
-}
-
-function save(next: Stored): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // storage penuh / diblokir — abaikan
-  }
-  window.dispatchEvent(new Event(CHANGE_EVENT));
+function mapNotification(item: ApiNotification): NotificationView {
+  return {
+    id: String(item.id),
+    type: item.type,
+    title: item.title,
+    message: item.message,
+    href: item.href || undefined,
+    time: formatTime(item.created_at),
+    read: item.is_read,
+  };
 }
 
 export function useNotifications() {
-  const [stored, setStored] = useState<Stored>(EMPTY);
-  // false sampai localStorage terbaca, supaya tidak ada "kedip" badge / status di render pertama
-  const [ready, setReady] = useState<boolean>(false);
+  const [items, setItems] = useState<NotificationView[]>([]);
+  const [ready, setReady] = useState(false);
 
-  useEffect(() => {
-    function sync() {
-      setStored(load());
+  const fetchNotifications = useCallback(async () => {
+    try {
+      const response = await fetch(`${API_URL}/api/notifications`, {
+        method: "GET",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+        },
+      });
+
+      if (!response.ok) {
+        throw new Error("Gagal mengambil notifikasi.");
+      }
+
+      const result: ApiResponse = await response.json();
+      setItems((result.data ?? []).map(mapNotification));
+    } catch (error) {
+      console.error("Fetch notifications error:", error);
+      setItems([]);
+    } finally {
       setReady(true);
     }
+  }, []);
 
-    sync();
+  useEffect(() => {
+    fetchNotifications();
+
+    function sync() {
+      fetchNotifications();
+    }
+
     window.addEventListener(CHANGE_EVENT, sync);
-    window.addEventListener("storage", sync);
+
     return () => {
       window.removeEventListener(CHANGE_EVENT, sync);
-      window.removeEventListener("storage", sync);
     };
-  }, []);
+  }, [fetchNotifications]);
 
-  const items: NotificationView[] = useMemo(
-    () =>
-      NOTIFICATIONS.filter((n) => !stored.removed.includes(n.id)).map((n) => ({
-        ...n,
-        read: stored.read.includes(n.id),
-      })),
-    [stored]
+  const unreadCount = useMemo(
+    () => (ready ? items.filter((item) => !item.read).length : 0),
+    [items, ready]
   );
 
-  const unreadCount = ready ? items.filter((n) => !n.read).length : 0;
+  const markRead = useCallback(async (id: string) => {
+    const previousItems = items;
 
-  const markRead = useCallback((id: string) => {
-    const current = load();
-    if (!current.read.includes(id)) save({ ...current, read: [...current.read, id] });
-  }, []);
+    setItems((current) =>
+      current.map((item) =>
+        item.id === id ? { ...item, read: true } : item
+      )
+    );
 
-  const markAllRead = useCallback(() => {
-    const current = load();
-    save({ ...current, read: NOTIFICATIONS.map((n) => n.id) });
-  }, []);
+    try {
+      const response = await fetch(
+        `${API_URL}/api/notifications/${id}/read`,
+        {
+          method: "PATCH",
+          credentials: "include",
+          headers: {
+            "Content-Type": "application/json",
+          },
+        }
+      );
 
-  const remove = useCallback((id: string) => {
-    const current = load();
-    if (!current.removed.includes(id)) save({ ...current, removed: [...current.removed, id] });
-  }, []);
+      if (!response.ok) throw new Error("Gagal menandai notifikasi.");
+      window.dispatchEvent(new Event(CHANGE_EVENT));
+    } catch (error) {
+      console.error("Mark notification read error:", error);
+      setItems(previousItems);
+    }
+  }, [items]);
 
-  return { items, unreadCount, ready, markRead, markAllRead, remove };
+  const markAllRead = useCallback(async () => {
+    const previousItems = items;
+
+    setItems((current) =>
+      current.map((item) => ({ ...item, read: true }))
+    );
+
+    try {
+      const response = await fetch(
+        `${API_URL}/api/notifications/read-all`,
+        {
+          method: "PATCH",
+          credentials: "include",
+          headers: {
+            "Content-Type": "application/json",
+          },
+        }
+      );
+
+      if (!response.ok) throw new Error("Gagal menandai semua notifikasi.");
+
+      window.dispatchEvent(new Event(CHANGE_EVENT));
+    } catch (error) {
+      console.error("Mark all notifications read error:", error);
+      setItems(previousItems);
+    }
+  }, [items]);
+
+  const remove = useCallback(async (id: string) => {
+    const previousItems = items;
+
+    setItems((current) => current.filter((item) => item.id !== id));
+
+    try {
+      const response = await fetch(
+        `${API_URL}/api/notifications/${id}`,
+        {
+          method: "DELETE",
+          credentials: "include",
+          headers: {
+            "Content-Type": "application/json",
+          },
+        }
+      );
+
+      if (!response.ok) throw new Error("Gagal menghapus notifikasi.");
+
+      window.dispatchEvent(new Event(CHANGE_EVENT));
+    } catch (error) {
+      console.error("Delete notification error:", error);
+      setItems(previousItems);
+    }
+  }, [items]);
+
+  return {
+    items,
+    unreadCount,
+    ready,
+    markRead,
+    markAllRead,
+    remove,
+  };
 }

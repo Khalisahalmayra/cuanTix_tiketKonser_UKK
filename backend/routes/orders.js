@@ -1,3 +1,4 @@
+
 const express = require("express");
 const supabase = require("../config/database");
 const { verifyToken } = require("../middleware/auth");
@@ -11,93 +12,231 @@ const makeCode = () =>
   Date.now().toString(36).toUpperCase() +
   Math.random().toString(36).slice(2, 6).toUpperCase();
 
-// Data akun pembeli dari database (tidak bergantung pada isi session).
+// ======================================================
+// HELPER
+// ======================================================
+
+// Data akun pembeli dari database.
 async function getBuyer(userId) {
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from("users")
     .select("name, email, phone")
     .eq("id", userId)
     .maybeSingle();
+
+  if (error) {
+    console.error("[Get Buyer Error]:", error.message);
+  }
+
   return data || {};
 }
 
 // Gate pada tiket; jika kosong, pakai gate bawaan jenis tiketnya.
 function withGate(ticketRows, orderItems) {
   const gateByItem = new Map(
-    (orderItems || []).map((it) => [it.id, it.ticket_types?.gate || null])
+    (orderItems || []).map((it) => [
+      it.id,
+      it.ticket_types?.gate || null,
+    ])
   );
-  return (ticketRows || []).map((t) => ({
-    ...t,
-    gate: t.gate || gateByItem.get(t.order_item_id) || null,
+
+  return (ticketRows || []).map((ticket) => ({
+    ...ticket,
+    gate:
+      ticket.gate ||
+      gateByItem.get(ticket.order_item_id) ||
+      null,
   }));
 }
 
+// Membuat notifikasi dan mencegah duplikasi.
+async function createOrderNotification({
+  userId,
+  type,
+  title,
+  message,
+}) {
+  if (!userId) {
+    console.error("[Notification Error]: userId tidak tersedia.");
+    return;
+  }
+
+  const { data: existing, error: checkError } = await supabase
+    .from("notifications")
+    .select("id")
+    .eq("user_id", userId)
+    .eq("type", type)
+    .eq("message", message)
+    .limit(1)
+    .maybeSingle();
+
+  if (checkError) {
+    console.error(
+      "[Notification Check Error]:",
+      checkError.message
+    );
+    return;
+  }
+
+  if (existing) {
+    console.log(
+      `[Notification Skip] Notifikasi ${type} sudah tersedia untuk order: ${message}`
+    );
+    return;
+  }
+
+  const { error: insertError } = await supabase
+    .from("notifications")
+    .insert({
+      user_id: userId,
+      type,
+      title,
+      message,
+    });
+
+  if (insertError) {
+    console.error(
+      "[Notification Insert Error]:",
+      insertError.message
+    );
+  } else {
+    console.log(
+      `[Notification Success] ${type} untuk user ${userId}: ${title}`
+    );
+  }
+}
+
+// ======================================================
+// FULFILL ORDER
+// ======================================================
+
 /**
- * Fulfill an order when payment is confirmed (settlement/capture)
- * Idempotent: safe to call multiple times without creating duplicate tickets
+ * Memproses pesanan setelah pembayaran berhasil.
+ * Membuat tiket dan notifikasi.
  */
 async function fulfillOrder(order, paymentType = "midtrans") {
   if (!order) return null;
 
-  // 1. Update status order menjadi 'paid'
-  const updatePayload = {
-    status: "paid",
-  };
-
-  const { error: updErr } = await supabase
+  // 1. Update status order menjadi paid.
+  const { error: updateError } = await supabase
     .from("orders")
     .update({
-      ...updatePayload,
+      status: "paid",
       paid_at: new Date().toISOString(),
       payment_type: paymentType,
     })
     .eq("id", order.id);
 
-  if (updErr) {
-    // Fallback jika kolom paid_at/payment_type belum dimigrasi di tabel orders
-    await supabase.from("orders").update(updatePayload).eq("id", order.id);
+  if (updateError) {
+    console.warn(
+      "[Order Update Warning]:",
+      updateError.message
+    );
+
+    // Fallback jika kolom paid_at/payment_type belum tersedia.
+    const { error: fallbackError } = await supabase
+      .from("orders")
+      .update({ status: "paid" })
+      .eq("id", order.id);
+
+    if (fallbackError) {
+      console.error(
+        "[Order Update Error]:",
+        fallbackError.message
+      );
+      throw fallbackError;
+    }
   }
 
-  // 2. Ambil order_items untuk order ini
-  const { data: items } = await supabase
+  // 2. Buat notifikasi pembayaran berhasil.
+  await createOrderNotification({
+    userId: order.user_id,
+    type: "pembayaran",
+    title: "Pembayaran Berhasil",
+    message: `Pembayaran pesanan ${order.order_code} berhasil dikonfirmasi.`,
+  });
+
+  // 3. Ambil order_items.
+  const { data: items, error: itemsError } = await supabase
     .from("order_items")
     .select("id, ticket_type_id, quantity, unit_price")
     .eq("order_id", order.id);
 
-  if (!items || items.length === 0) return order;
+  if (itemsError) {
+    console.error(
+      "[Order Items Error]:",
+      itemsError.message
+    );
+    throw itemsError;
+  }
 
-  // Ambil nama pemegang tiket default
+  if (!items || items.length === 0) {
+    console.warn(
+      `[Fulfill Order] Tidak ada order_items untuk ${order.order_code}`
+    );
+    return order;
+  }
+
+  // 4. Ambil nama pemegang tiket.
   let defaultHolderName =
-    order.customer_name || (order.users && order.users.name);
+    order.customer_name ||
+    (order.users && order.users.name);
+
   if (!defaultHolderName && order.user_id) {
-    const { data: u } = await supabase
+    const { data: user } = await supabase
       .from("users")
       .select("name")
       .eq("id", order.user_id)
       .maybeSingle();
-    if (u && u.name) defaultHolderName = u.name;
-  }
-  if (!defaultHolderName) defaultHolderName = "Pemegang Tiket";
 
-  // 3. Generate e-tickets di tabel tickets dan update sold di ticket_types
+    if (user?.name) {
+      defaultHolderName = user.name;
+    }
+  }
+
+  if (!defaultHolderName) {
+    defaultHolderName = "Pemegang Tiket";
+  }
+
+  // 5. Generate tiket.
   for (const item of items) {
-    // Gate bawaan mengikuti jenis tiket (jika sudah diatur admin).
     const { data: typeInfo } = await supabase
       .from("ticket_types")
       .select("gate")
       .eq("id", item.ticket_type_id)
       .maybeSingle();
+
     const defaultGate = typeInfo?.gate || null;
 
-    // Cek apakah tiket sudah pernah digenerate untuk item ini
-    const { data: existingTickets } = await supabase
+    // Cek tiket yang sudah dibuat untuk order_item ini.
+    const {
+      data: existingTickets,
+      error: ticketCheckError,
+    } = await supabase
       .from("tickets")
       .select("id")
       .eq("order_item_id", item.id);
 
-    if (!existingTickets || existingTickets.length < item.quantity) {
+    if (ticketCheckError) {
+      console.error(
+        "[Ticket Check Error]:",
+        ticketCheckError.message
+      );
+      throw ticketCheckError;
+    }
+
+    const existingCount = existingTickets
+      ? existingTickets.length
+      : 0;
+
+    const neededCount = Math.max(
+      0,
+      Number(item.quantity) - existingCount
+    );
+
+    // Buat hanya tiket yang belum tersedia.
+    if (neededCount > 0) {
       const ticketsToCreate = [];
-      const neededCount = item.quantity - (existingTickets ? existingTickets.length : 0);
 
       for (let i = 0; i < neededCount; i++) {
         const ticketCode =
@@ -114,42 +253,75 @@ async function fulfillOrder(order, paymentType = "midtrans") {
         });
       }
 
-      if (ticketsToCreate.length > 0) {
-        await supabase.from("tickets").insert(ticketsToCreate);
+      const { error: insertTicketError } = await supabase
+        .from("tickets")
+        .insert(ticketsToCreate);
+
+      if (insertTicketError) {
+        console.error(
+          "[Ticket Insert Error]:",
+          insertTicketError.message
+        );
+        throw insertTicketError;
+      }
+
+      // Tambah sold hanya sebanyak tiket yang baru dibuat.
+      const { data: ticketType, error: typeError } =
+        await supabase
+          .from("ticket_types")
+          .select("id, sold")
+          .eq("id", item.ticket_type_id)
+          .single();
+
+      if (typeError) {
+        console.error(
+          "[Ticket Type Error]:",
+          typeError.message
+        );
+      } else if (ticketType) {
+        const { error: soldError } = await supabase
+          .from("ticket_types")
+          .update({
+            sold:
+              Number(ticketType.sold || 0) +
+              neededCount,
+          })
+          .eq("id", item.ticket_type_id);
+
+        if (soldError) {
+          console.error(
+            "[Update Sold Error]:",
+            soldError.message
+          );
+        }
       }
     }
-
-    // Update jumlah sold pada ticket_types
-    const { data: ticketType } = await supabase
-      .from("ticket_types")
-      .select("id, sold")
-      .eq("id", item.ticket_type_id)
-      .single();
-
-    if (ticketType) {
-      await supabase
-        .from("ticket_types")
-        .update({ sold: Number(ticketType.sold || 0) + Number(item.quantity) })
-        .eq("id", item.ticket_type_id);
-    }
   }
+
+  // 6. Notifikasi tiket tersedia.
+  await createOrderNotification({
+    userId: order.user_id,
+    type: "tiket",
+    title: "E-Tiket Sudah Terbit",
+    message: `E-tiket untuk pesanan ${order.order_code} sudah tersedia. Silakan cek tiketmu.`,
+  });
 
   return order;
 }
 
-/* ====================================================================
- * PUBLIC ROUTE (WEBHOOK NOTIFIKASI MIDTRANS)
- * Tidak memerlukan session login karena dipanggil oleh server Midtrans
- * Keamanan diverifikasi menggunakan Midtrans SHA512 signature_key
- * ==================================================================== */
+// ======================================================
+// PUBLIC ROUTE - MIDTRANS WEBHOOK
+// ======================================================
 
-// POST /api/orders/notification -> Webhook Notifikasi Transaksi Midtrans
+// POST /api/orders/notification
 router.post("/notification", async (req, res) => {
   try {
     const notification = req.body;
 
     if (!notification || !notification.order_id) {
-      return res.status(400).json({ message: "Payload notifikasi tidak valid" });
+      return res.status(400).json({
+        message: "Payload notifikasi tidak valid",
+      });
     }
 
     const {
@@ -162,7 +334,7 @@ router.post("/notification", async (req, res) => {
       payment_type,
     } = notification;
 
-    // 1. Verifikasi Signature Key Midtrans
+    // Verifikasi signature Midtrans.
     const isValidSignature = midtrans.verifySignature({
       orderId: order_id,
       statusCode: status_code,
@@ -171,255 +343,392 @@ router.post("/notification", async (req, res) => {
     });
 
     if (!isValidSignature) {
-      console.warn(`[Midtrans Webhook] Invalid signature key for order: ${order_id}`);
-      return res.status(401).json({ message: "Signature key tidak valid" });
+      console.warn(
+        `[Midtrans Webhook] Invalid signature: ${order_id}`
+      );
+
+      return res.status(401).json({
+        message: "Signature key tidak valid",
+      });
     }
 
-    // 2. Ambil data order dari database
-    const { data: order, error: orderErr } = await supabase
+    // Ambil pesanan.
+    const { data: order, error: orderError } = await supabase
       .from("orders")
-      .select("id, order_code, user_id, total_amount, status")
+      .select(
+        "id, order_code, user_id, total_amount, status"
+      )
       .eq("order_code", order_id)
       .maybeSingle();
 
-    if (orderErr || !order) {
-      console.warn(`[Midtrans Webhook] Order tidak ditemukan: ${order_id}`);
-      return res.status(404).json({ message: "Pesanan tidak ditemukan" });
+    if (orderError || !order) {
+      console.warn(
+        `[Midtrans Webhook] Order tidak ditemukan: ${order_id}`
+      );
+
+      return res.status(404).json({
+        message: "Pesanan tidak ditemukan",
+      });
     }
 
-    // 3. Petakan status transaksi Midtrans ke status CuanTix
     const targetStatus = midtrans.mapMidtransStatus(
       transaction_status,
       fraud_status
     );
 
     console.log(
-      `[Midtrans Webhook] Order ${order_id}: ${transaction_status} -> ${targetStatus}`
+      `[Midtrans Webhook] ${order_id}: ${transaction_status} -> ${targetStatus}`
     );
 
     if (targetStatus === "paid") {
-      await fulfillOrder(order, payment_type || notification.payment_type);
-    } else if (targetStatus === "cancelled" || targetStatus === "expired") {
-      await supabase
-        .from("orders")
-        .update({ status: targetStatus })
-        .eq("id", order.id);
+      await fulfillOrder(
+        order,
+        payment_type || "midtrans"
+      );
+    } else if (
+      targetStatus === "cancelled" ||
+      targetStatus === "expired"
+    ) {
+      if (order.status !== targetStatus) {
+        const { error: statusError } = await supabase
+          .from("orders")
+          .update({ status: targetStatus })
+          .eq("id", order.id);
+
+        if (statusError) {
+          console.error(
+            "[Order Status Error]:",
+            statusError.message
+          );
+        } else {
+          await createOrderNotification({
+            userId: order.user_id,
+            type: "pembayaran",
+            title:
+              targetStatus === "expired"
+                ? "Pembayaran Kedaluwarsa"
+                : "Pembayaran Gagal",
+            message:
+              targetStatus === "expired"
+                ? `Batas waktu pembayaran pesanan ${order.order_code} telah habis.`
+                : `Pembayaran pesanan ${order.order_code} dibatalkan atau gagal.`,
+          });
+        }
+      }
     }
 
-    return res.status(200).json({ status: "OK", order_id, targetStatus });
+    return res.status(200).json({
+      status: "OK",
+      order_id,
+      targetStatus,
+    });
   } catch (error) {
     console.error("[Midtrans Webhook Error]:", error);
-    return res.status(500).json({ message: "Gagal memproses notifikasi", error: error.message });
+
+    return res.status(500).json({
+      message: "Gagal memproses notifikasi",
+      error: error.message,
+    });
   }
 });
 
-/* ====================================================================
- * AUTHENTICATED ROUTES
- * Semua route di bawah ini wajib login
- * ==================================================================== */
+// ======================================================
+// AUTHENTICATED ROUTES
+// ======================================================
+
 router.use(verifyToken);
 
-// POST /api/orders -> Buat pesanan baru & dapatkan Snap Token
+// ======================================================
+// POST /api/orders
+// Membuat pesanan baru.
+// ======================================================
+
 router.post("/", async (req, res) => {
-  const { event_id, items, customer_details } = req.body;
+  try {
+    const { event_id, items, customer_details } = req.body;
 
-  if (!event_id || !Array.isArray(items) || items.length === 0) {
-    return res.status(400).json({ message: "Data pesanan tidak lengkap" });
-  }
-
-  // 1. Ambil jenis tiket dan event dari database (harga dihitung di backend)
-  const ids = items.map((i) => i.ticket_type_id);
-  const { data: types, error: tErr } = await supabase
-    .from("ticket_types")
-    .select("id, event_id, name, price, quota, sold")
-    .in("id", ids);
-
-  if (tErr || !types || types.length !== ids.length) {
-    return res.status(400).json({ message: "Jenis tiket tidak valid" });
-  }
-
-  // Ambil data event
-  const { data: event, error: eErr } = await supabase
-    .from("events")
-    .select("id, title, city, venue, status, start_at, end_at")
-    .eq("id", event_id)
-    .maybeSingle();
-
-  if (eErr || !event) {
-    return res.status(400).json({ message: "Event tidak ditemukan" });
-  }
-
-  if (event.status !== "published") {
-    return res.status(400).json({ message: "Event belum dibuka untuk pemesanan" });
-  }
-
-  // Penjualan otomatis ditutup setelah event selesai, walau admin belum menutup event.
-  if (isEventEnded(event)) {
-    return res.status(400).json({
-      message: "Event sudah berakhir. Penjualan tiket telah ditutup.",
-    });
-  }
-
-  let total = 0;
-  const rows = [];
-  const midtransItemDetails = [];
-
-  for (const item of items) {
-    const t = types.find((x) => x.id === item.ticket_type_id);
-    const qty = Number(item.quantity);
-
-    if (!t || t.event_id !== Number(event_id)) {
-      return res.status(400).json({ message: "Tiket tidak sesuai event" });
-    }
-    if (!Number.isInteger(qty) || qty < 1 || qty > 10) {
-      return res.status(400).json({ message: "Jumlah tiket tidak valid (1-10)" });
-    }
-    if (t.quota - t.sold < qty) {
-      return res.status(409).json({ message: `Kuotasi tiket "${t.name}" tidak mencukupi` });
+    if (
+      !event_id ||
+      !Array.isArray(items) ||
+      items.length === 0
+    ) {
+      return res.status(400).json({
+        message: "Data pesanan tidak lengkap",
+      });
     }
 
-    const subtotal = t.price * qty;
-    total += subtotal;
+    const ids = items.map(
+      (item) => item.ticket_type_id
+    );
 
-    rows.push({
-      ticket_type_id: t.id,
-      quantity: qty,
-      unit_price: t.price,
-    });
+    const { data: types, error: typeError } =
+      await supabase
+        .from("ticket_types")
+        .select("id, event_id, name, price, quota, sold")
+        .in("id", ids);
 
-    midtransItemDetails.push({
-      id: String(t.id),
-      price: t.price,
-      quantity: qty,
-      name: `${event.title} - ${t.name}`.slice(0, 50),
-    });
-  }
-
-  const orderCode = makeCode();
-  // Batas waktu pembayaran 60 menit
-  const expiresAt = new Date(Date.now() + 60 * 60 * 1000).toISOString();
-
-  // Data pemesan (dari input atau akun login)
-  // Yang disimpan adalah data asli pembeli, tanpa nilai contoh.
-  const buyer = await getBuyer(req.user.id);
-  const custName =
-    (customer_details && customer_details.name) ||
-    buyer.name ||
-    req.user.name ||
-    null;
-  const custEmail =
-    (customer_details && customer_details.email) ||
-    buyer.email ||
-    req.user.email ||
-    null;
-  const custPhone =
-    (customer_details && customer_details.phone) ||
-    buyer.phone ||
-    req.user.phone ||
-    null;
-
-  // 2. Simpan order ke database
-  const insertPayload = {
-    order_code: orderCode,
-    user_id: req.user.id,
-    event_id: Number(event_id),
-    total_amount: total,
-    status: "pending",
-    expires_at: expiresAt,
-  };
-
-  let orderData = null;
-
-  // Coba simpan dengan customer fields jika kolom tersedia
-  const { data: orderWithCust, error: oErr1 } = await supabase
-    .from("orders")
-    .insert({
-      ...insertPayload,
-      customer_name: custName,
-      customer_email: custEmail,
-      customer_phone: custPhone,
-    })
-    .select("id, order_code, total_amount, status, expires_at")
-    .maybeSingle();
-
-  if (oErr1) {
-    console.warn("Insert pesanan dengan data pemesan gagal:", oErr1.message);
-    // Fallback jika kolom customer belum ada
-    const { data: orderFallback, error: oErr2 } = await supabase
-      .from("orders")
-      .insert(insertPayload)
-      .select("id, order_code, total_amount, status, expires_at")
-      .single();
-
-    if (oErr2) {
-      return res.status(500).json({ message: "Gagal membuat pesanan", error: oErr2.message });
+    if (
+      typeError ||
+      !types ||
+      types.length !== ids.length
+    ) {
+      return res.status(400).json({
+        message: "Jenis tiket tidak valid",
+      });
     }
-    orderData = orderFallback;
-  } else {
-    orderData = orderWithCust;
-  }
 
-  // 3. Simpan order_items
-  const { error: iErr } = await supabase
-    .from("order_items")
-    .insert(rows.map((r) => ({ ...r, order_id: orderData.id })));
+    const { data: event, error: eventError } =
+      await supabase
+        .from("events")
+        .select(
+          "id, title, city, venue, status, start_at, end_at"
+        )
+        .eq("id", event_id)
+        .maybeSingle();
 
-  if (iErr) {
-    return res.status(500).json({ message: "Gagal menyimpan detail tiket", error: iErr.message });
-  }
+    if (eventError || !event) {
+      return res.status(400).json({
+        message: "Event tidak ditemukan",
+      });
+    }
 
-  // 4. Buat Midtrans Snap Token
-  let snapToken = null;
-  let redirectUrl = null;
-  let midtransError = null;
+    if (event.status !== "published") {
+      return res.status(400).json({
+        message: "Event belum dibuka untuk pemesanan",
+      });
+    }
 
-  if (midtrans.isConfigured()) {
-    try {
-      const snapResult = await midtrans.createSnapTransaction({
-        orderId: orderCode,
-        grossAmount: total,
-        // Midtrans mewajibkan nama/email, jadi diberi cadangan hanya untuk dikirim ke sana.
-        customerDetails: {
-          name: custName || "Customer CuanTix",
-          email: custEmail || "customer@cuantix.com",
-          phone: custPhone || "",
-        },
-        itemDetails: midtransItemDetails,
+    if (isEventEnded(event)) {
+      return res.status(400).json({
+        message:
+          "Event sudah berakhir. Penjualan tiket telah ditutup.",
+      });
+    }
+
+    let total = 0;
+    const rows = [];
+    const midtransItemDetails = [];
+
+    for (const item of items) {
+      const ticketType = types.find(
+        (type) => type.id === item.ticket_type_id
+      );
+
+      const qty = Number(item.quantity);
+
+      if (
+        !ticketType ||
+        ticketType.event_id !== Number(event_id)
+      ) {
+        return res.status(400).json({
+          message: "Tiket tidak sesuai event",
+        });
+      }
+
+      if (
+        !Number.isInteger(qty) ||
+        qty < 1 ||
+        qty > 10
+      ) {
+        return res.status(400).json({
+          message: "Jumlah tiket tidak valid (1-10)",
+        });
+      }
+
+      if (ticketType.quota - ticketType.sold < qty) {
+        return res.status(409).json({
+          message: `Kuotasi tiket "${ticketType.name}" tidak mencukupi`,
+        });
+      }
+
+      const subtotal = ticketType.price * qty;
+      total += subtotal;
+
+      rows.push({
+        ticket_type_id: ticketType.id,
+        quantity: qty,
+        unit_price: ticketType.price,
       });
 
-      snapToken = snapResult.token;
-      redirectUrl = snapResult.redirect_url;
+      midtransItemDetails.push({
+        id: String(ticketType.id),
+        price: ticketType.price,
+        quantity: qty,
+        name:
+          `${event.title} - ${ticketType.name}`.slice(
+            0,
+            50
+          ),
+      });
+    }
 
-      // Simpan snap_token ke database jika kolom tersedia
-      try {
+    const orderCode = makeCode();
+    const expiresAt = new Date(
+      Date.now() + 60 * 60 * 1000
+    ).toISOString();
+
+    const buyer = await getBuyer(req.user.id);
+
+    const custName =
+      customer_details?.name ||
+      buyer.name ||
+      req.user.name ||
+      null;
+
+    const custEmail =
+      customer_details?.email ||
+      buyer.email ||
+      req.user.email ||
+      null;
+
+    const custPhone =
+      customer_details?.phone ||
+      buyer.phone ||
+      req.user.phone ||
+      null;
+
+    const insertPayload = {
+      order_code: orderCode,
+      user_id: req.user.id,
+      event_id: Number(event_id),
+      total_amount: total,
+      status: "pending",
+      expires_at: expiresAt,
+    };
+
+    let orderData = null;
+
+    // Simpan pesanan dengan data customer.
+    const { data: orderWithCustomer, error: customerError } =
+      await supabase
+        .from("orders")
+        .insert({
+          ...insertPayload,
+          customer_name: custName,
+          customer_email: custEmail,
+          customer_phone: custPhone,
+        })
+        .select(
+          "id, order_code, total_amount, status, expires_at"
+        )
+        .maybeSingle();
+
+    if (customerError) {
+      console.warn(
+        "[Insert Order Warning]:",
+        customerError.message
+      );
+
+      // Fallback jika kolom customer belum tersedia.
+      const { data: fallbackOrder, error: fallbackError } =
         await supabase
+          .from("orders")
+          .insert(insertPayload)
+          .select(
+            "id, order_code, total_amount, status, expires_at"
+          )
+          .single();
+
+      if (fallbackError) {
+        return res.status(500).json({
+          message: "Gagal membuat pesanan",
+          error: fallbackError.message,
+        });
+      }
+
+      orderData = fallbackOrder;
+    } else {
+      orderData = orderWithCustomer;
+    }
+
+    // Simpan detail tiket.
+    const { error: itemError } = await supabase
+      .from("order_items")
+      .insert(
+        rows.map((row) => ({
+          ...row,
+          order_id: orderData.id,
+        }))
+      );
+
+    if (itemError) {
+      return res.status(500).json({
+        message: "Gagal menyimpan detail tiket",
+        error: itemError.message,
+      });
+    }
+
+    // Buat Snap Token.
+    let snapToken = null;
+    let redirectUrl = null;
+    let midtransError = null;
+
+    if (midtrans.isConfigured()) {
+      try {
+        const snapResult =
+          await midtrans.createSnapTransaction({
+            orderId: orderCode,
+            grossAmount: total,
+            customerDetails: {
+              name: custName || "Customer CuanTix",
+              email:
+                custEmail || "customer@cuantix.com",
+              phone: custPhone || "",
+            },
+            itemDetails: midtransItemDetails,
+          });
+
+        snapToken = snapResult.token;
+        redirectUrl = snapResult.redirect_url;
+
+        const { error: tokenError } = await supabase
           .from("orders")
           .update({ snap_token: snapToken })
           .eq("id", orderData.id);
-      } catch {
-        // Abaikan jika kolom snap_token belum ada
-      }
-    } catch (err) {
-      console.error("[Midtrans Snap Token Error]:", err.message);
-      midtransError = err.message;
-    }
-  }
 
-  res.status(201).json({
-    order: {
-      ...orderData,
-      customer_name: custName,
-      customer_email: custEmail,
-      customer_phone: custPhone,
-    },
-    snap_token: snapToken,
-    redirect_url: redirectUrl,
-    midtrans_configured: midtrans.isConfigured(),
-    midtrans_error: midtransError,
-  });
+        if (tokenError) {
+          console.warn(
+            "[Save Snap Token Warning]:",
+            tokenError.message
+          );
+        }
+      } catch (error) {
+        console.error(
+          "[Midtrans Snap Token Error]:",
+          error.message
+        );
+
+        midtransError = error.message;
+      }
+    }
+
+    return res.status(201).json({
+      order: {
+        ...orderData,
+        customer_name: custName,
+        customer_email: custEmail,
+        customer_phone: custPhone,
+      },
+      snap_token: snapToken,
+      redirect_url: redirectUrl,
+      midtrans_configured: midtrans.isConfigured(),
+      midtrans_error: midtransError,
+    });
+  } catch (error) {
+    console.error("[Create Order Error]:", error);
+
+    return res.status(500).json({
+      message: "Terjadi kesalahan saat membuat pesanan",
+      error: error.message,
+    });
+  }
 });
 
-// GET /api/orders -> Daftar seluruh pesanan milik user yang sedang login
+// ======================================================
+// GET /api/orders
+// Daftar pesanan milik user.
+// ======================================================
+
 router.get("/", async (req, res) => {
   const { data, error } = await supabase
     .from("orders")
@@ -430,57 +739,97 @@ router.get("/", async (req, res) => {
     .order("created_at", { ascending: false });
 
   if (error) {
-    return res.status(500).json({ message: "Gagal mengambil daftar pesanan", error: error.message });
+    return res.status(500).json({
+      message: "Gagal mengambil daftar pesanan",
+      error: error.message,
+    });
   }
 
-  res.json({ orders: data || [] });
+  return res.json({
+    orders: data || [],
+  });
 });
 
-// GET /api/orders/:code -> Detail lengkap pesanan milik sendiri
+// ======================================================
+// GET /api/orders/:code
+// Detail pesanan.
+// ======================================================
+
 router.get("/:code", async (req, res) => {
   const { data, error } = await supabase
     .from("orders")
     .select(
-      "id, order_code, total_amount, status, expires_at, created_at, events(id, title, slug, banner_url, poster_url, city, venue, start_at, end_at), order_items(id, quantity, unit_price, ticket_type_id, ticket_types(id, name, description, gate))"
+      "id, order_code, user_id, total_amount, status, expires_at, created_at, events(id, title, slug, banner_url, poster_url, city, venue, start_at, end_at), order_items(id, quantity, unit_price, ticket_type_id, ticket_types(id, name, description, gate))"
     )
     .eq("order_code", req.params.code)
     .eq("user_id", req.user.id)
     .maybeSingle();
 
   if (error) {
-    return res.status(500).json({ message: "Gagal mengambil pesanan", error: error.message });
-  }
-  if (!data) {
-    return res.status(404).json({ message: "Pesanan tidak ditemukan" });
+    return res.status(500).json({
+      message: "Gagal mengambil pesanan",
+      error: error.message,
+    });
   }
 
-  // Cek snap_token dari orders jika ada
+  if (!data) {
+    return res.status(404).json({
+      message: "Pesanan tidak ditemukan",
+    });
+  }
+
+  // Ambil Snap Token dan data customer.
   let snapToken = null;
+
   try {
     const { data: tokenRow } = await supabase
       .from("orders")
-      .select("snap_token, customer_name, customer_email, customer_phone")
+      .select(
+        "snap_token, customer_name, customer_email, customer_phone"
+      )
       .eq("id", data.id)
       .maybeSingle();
+
     if (tokenRow) {
       snapToken = tokenRow.snap_token || null;
-      if (tokenRow.customer_name) data.customer_name = tokenRow.customer_name;
-      if (tokenRow.customer_email) data.customer_email = tokenRow.customer_email;
-      if (tokenRow.customer_phone) data.customer_phone = tokenRow.customer_phone;
+
+      if (tokenRow.customer_name) {
+        data.customer_name = tokenRow.customer_name;
+      }
+
+      if (tokenRow.customer_email) {
+        data.customer_email = tokenRow.customer_email;
+      }
+
+      if (tokenRow.customer_phone) {
+        data.customer_phone = tokenRow.customer_phone;
+      }
     }
-  } catch {
-    // abaikan jika kolom belum ada
+  } catch (error) {
+    console.warn(
+      "[Get Customer Data Warning]:",
+      error.message
+    );
   }
 
-  // Lengkapi data pemesan dari akun pembeli jika belum tersimpan di pesanan.
-  if (!data.customer_name || !data.customer_email || !data.customer_phone) {
+  // Lengkapi data customer dari akun.
+  if (
+    !data.customer_name ||
+    !data.customer_email ||
+    !data.customer_phone
+  ) {
     const buyer = await getBuyer(req.user.id);
-    data.customer_name = data.customer_name || buyer.name || null;
-    data.customer_email = data.customer_email || buyer.email || null;
-    data.customer_phone = data.customer_phone || buyer.phone || null;
 
-    // Simpan balik supaya pesanan ini tidak kosong lagi.
-    try {
+    data.customer_name =
+      data.customer_name || buyer.name || null;
+
+    data.customer_email =
+      data.customer_email || buyer.email || null;
+
+    data.customer_phone =
+      data.customer_phone || buyer.phone || null;
+
+    const { error: customerUpdateError } =
       await supabase
         .from("orders")
         .update({
@@ -489,36 +838,61 @@ router.get("/:code", async (req, res) => {
           customer_phone: data.customer_phone,
         })
         .eq("id", data.id);
-    } catch {
-      // abaikan jika kolom belum ada
+
+    if (customerUpdateError) {
+      console.warn(
+        "[Customer Update Warning]:",
+        customerUpdateError.message
+      );
     }
   }
 
-  // Jika tiket sudah dibayar, ambil data tiket yang telah digenerate
+  // Jika sudah paid, pastikan tiket tersedia.
   let tickets = [];
-  if (data.status === "paid") {
-    const itemIds = (data.order_items || []).map((it) => it.id);
-    if (itemIds.length > 0) {
-      let { data: ticketRows } = await supabase
-        .from("tickets")
-        .select("id, ticket_code, holder_name, is_used, used_at, order_item_id, gate, section, seat")
-        .in("order_item_id", itemIds);
 
-      // Jika order berstatus paid tetapi tiket belum ter-generate, generate sekarang
-      if (!ticketRows || ticketRows.length === 0) {
-        await fulfillOrder(data);
-        const { data: retryRows } = await supabase
+  if (data.status === "paid") {
+    const itemIds = (data.order_items || []).map(
+      (item) => item.id
+    );
+
+    if (itemIds.length > 0) {
+      let { data: ticketRows, error: ticketError } =
+        await supabase
           .from("tickets")
-          .select("id, ticket_code, holder_name, is_used, used_at, order_item_id, gate, section, seat")
+          .select(
+            "id, ticket_code, holder_name, is_used, used_at, order_item_id, gate, section, seat"
+          )
           .in("order_item_id", itemIds);
-        ticketRows = retryRows;
+
+      if (ticketError) {
+        console.error(
+          "[Get Tickets Error]:",
+          ticketError.message
+        );
       }
 
-      tickets = withGate(ticketRows, data.order_items);
+      // Jalankan fulfillment juga untuk order lama yang sudah paid.
+      // user_id ikut tersedia dalam data.
+      await fulfillOrder(data);
+
+      // Ambil ulang tiket setelah fulfillment.
+      const { data: retryRows } = await supabase
+        .from("tickets")
+        .select(
+          "id, ticket_code, holder_name, is_used, used_at, order_item_id, gate, section, seat"
+        )
+        .in("order_item_id", itemIds);
+
+      ticketRows = retryRows || ticketRows || [];
+
+      tickets = withGate(
+        ticketRows,
+        data.order_items
+      );
     }
   }
 
-  res.json({
+  return res.json({
     ...data,
     snap_token: snapToken,
     tickets,
@@ -526,7 +900,11 @@ router.get("/:code", async (req, res) => {
   });
 });
 
-// POST /api/orders/:code/confirm -> Konfirmasi penyelesaian pembayaran dan terbitkan E-Ticket
+// ======================================================
+// POST /api/orders/:code/confirm
+// Konfirmasi pembayaran dan terbitkan e-ticket.
+// ======================================================
+
 router.post("/:code/confirm", async (req, res) => {
   const { data: order, error } = await supabase
     .from("orders")
@@ -538,81 +916,150 @@ router.post("/:code/confirm", async (req, res) => {
     .maybeSingle();
 
   if (error || !order) {
-    return res.status(404).json({ message: "Pesanan tidak ditemukan" });
+    return res.status(404).json({
+      message: "Pesanan tidak ditemukan",
+    });
   }
 
-  const paymentType = req.body?.payment_type || req.body?.result?.payment_type || "midtrans";
+  const paymentType =
+    req.body?.payment_type ||
+    req.body?.result?.payment_type ||
+    "midtrans";
 
-  // Lakukan fulfillment (update ke paid dan buat tiket)
-  await fulfillOrder(order, paymentType);
+  try {
+    await fulfillOrder(order, paymentType);
 
-  // Ambil tiket yang terbit
-  const itemIds = (order.order_items || []).map((it) => it.id);
-  let tickets = [];
-  if (itemIds.length > 0) {
-    const { data: ticketRows } = await supabase
-      .from("tickets")
-      .select("id, ticket_code, holder_name, is_used, used_at, order_item_id, gate, section, seat")
-      .in("order_item_id", itemIds);
-    tickets = withGate(ticketRows, order.order_items);
+    const itemIds = (order.order_items || []).map(
+      (item) => item.id
+    );
+
+    let tickets = [];
+
+    if (itemIds.length > 0) {
+      const { data: ticketRows } = await supabase
+        .from("tickets")
+        .select(
+          "id, ticket_code, holder_name, is_used, used_at, order_item_id, gate, section, seat"
+        )
+        .in("order_item_id", itemIds);
+
+      tickets = withGate(
+        ticketRows,
+        order.order_items
+      );
+    }
+
+    return res.json({
+      message: "Pembayaran berhasil dikonfirmasi",
+      order: {
+        ...order,
+        status: "paid",
+        tickets,
+      },
+    });
+  } catch (error) {
+    console.error("[Confirm Order Error]:", error);
+
+    return res.status(500).json({
+      message: "Gagal mengonfirmasi pesanan",
+      error: error.message,
+    });
   }
-
-  res.json({
-    message: "Pembayaran berhasil dikonfirmasi",
-    order: {
-      ...order,
-      status: "paid",
-      tickets,
-    },
-  });
 });
 
-// GET /api/orders/:code/status -> Cek dan sinkronisasi status pesanan dari Midtrans
+// ======================================================
+// GET /api/orders/:code/status
+// Sinkronisasi status dari Midtrans.
+// ======================================================
+
 router.get("/:code/status", async (req, res) => {
   const { data: order, error } = await supabase
     .from("orders")
-    .select("id, order_code, user_id, total_amount, status, expires_at")
+    .select(
+      "id, order_code, user_id, total_amount, status, expires_at"
+    )
     .eq("order_code", req.params.code)
     .eq("user_id", req.user.id)
     .maybeSingle();
 
   if (error || !order) {
-    return res.status(404).json({ message: "Pesanan tidak ditemukan" });
+    return res.status(404).json({
+      message: "Pesanan tidak ditemukan",
+    });
   }
 
-  // Jika status masih pending dan Midtrans aktif, cek status langsung ke Midtrans API
-  if (order.status === "pending" && midtrans.isConfigured()) {
+  // Cek status langsung ke Midtrans jika masih pending.
+  if (
+    order.status === "pending" &&
+    midtrans.isConfigured()
+  ) {
     try {
-      const midtransStatus = await midtrans.checkTransactionStatus(order.order_code);
-
-      if (midtransStatus) {
-        const mappedStatus = midtrans.mapMidtransStatus(
-          midtransStatus.transaction_status,
-          midtransStatus.fraud_status
+      const midtransStatus =
+        await midtrans.checkTransactionStatus(
+          order.order_code
         );
 
+      if (midtransStatus) {
+        const mappedStatus =
+          midtrans.mapMidtransStatus(
+            midtransStatus.transaction_status,
+            midtransStatus.fraud_status
+          );
+
         if (mappedStatus === "paid") {
-          await fulfillOrder(order, midtransStatus.payment_type);
+          await fulfillOrder(
+            order,
+            midtransStatus.payment_type
+          );
+
           order.status = "paid";
-        } else if (mappedStatus === "cancelled" || mappedStatus === "expired") {
-          await supabase
-            .from("orders")
-            .update({ status: mappedStatus })
-            .eq("id", order.id);
+        } else if (
+          mappedStatus === "cancelled" ||
+          mappedStatus === "expired"
+        ) {
+          const { error: statusError } =
+            await supabase
+              .from("orders")
+              .update({ status: mappedStatus })
+              .eq("id", order.id);
+
+          if (statusError) {
+            console.error(
+              "[Status Update Error]:",
+              statusError.message
+            );
+          } else {
+            await createOrderNotification({
+              userId: order.user_id,
+              type: "pembayaran",
+              title:
+                mappedStatus === "expired"
+                  ? "Pembayaran Kedaluwarsa"
+                  : "Pembayaran Gagal",
+              message:
+                mappedStatus === "expired"
+                  ? `Batas waktu pembayaran pesanan ${order.order_code} telah habis.`
+                  : `Pembayaran pesanan ${order.order_code} dibatalkan atau gagal.`,
+            });
+          }
+
           order.status = mappedStatus;
         }
       }
-    } catch (err) {
-      console.warn("Gagal sinkronisasi status Midtrans:", err.message);
+    } catch (error) {
+      console.warn(
+        "[Midtrans Status Sync Error]:",
+        error.message
+      );
     }
   }
 
-  // Jika status sudah paid, pastikan e-tickets sudah dibuat
+  // Jika sudah paid, pastikan tiket dan notifikasi tersedia.
   if (order.status === "paid") {
     await fulfillOrder(order);
   }
 
-  res.json({
+  return res.json({
     order_code: order.order_code,
     status: order.status,
     total_amount: order.total_amount,
@@ -620,19 +1067,25 @@ router.get("/:code/status", async (req, res) => {
   });
 });
 
-// POST /api/orders/:code/snap-token -> Dapatkan atau perbarui Snap Token untuk pesanan pending
+// ======================================================
+// POST /api/orders/:code/snap-token
+// Mendapatkan atau memperbarui Snap Token.
+// ======================================================
+
 router.post("/:code/snap-token", async (req, res) => {
   const { data: order, error } = await supabase
     .from("orders")
     .select(
-      "id, order_code, total_amount, status, expires_at, events(title, start_at, end_at), order_items(id, quantity, unit_price, ticket_types(id, name))"
+      "id, order_code, user_id, total_amount, status, expires_at, events(title, start_at, end_at), order_items(id, quantity, unit_price, ticket_types(id, name))"
     )
     .eq("order_code", req.params.code)
     .eq("user_id", req.user.id)
     .maybeSingle();
 
   if (error || !order) {
-    return res.status(404).json({ message: "Pesanan tidak ditemukan" });
+    return res.status(404).json({
+      message: "Pesanan tidak ditemukan",
+    });
   }
 
   if (order.status !== "pending") {
@@ -641,17 +1094,40 @@ router.post("/:code/snap-token", async (req, res) => {
     });
   }
 
-  // Pesanan belum dibayar untuk event yang sudah berakhir tidak boleh dibayar lagi.
   if (isEventEnded(order.events)) {
     return res.status(400).json({
-      message: "Event sudah berakhir. Pesanan ini tidak dapat dibayar.",
+      message:
+        "Event sudah berakhir. Pesanan ini tidak dapat dibayar.",
     });
   }
 
-  // Cek apakah waktu expired sudah lewat
-  if (order.expires_at && new Date(order.expires_at) < new Date()) {
-    await supabase.from("orders").update({ status: "expired" }).eq("id", order.id);
-    return res.status(400).json({ message: "Waktu pembayaran pesanan telah habis." });
+  // Cek apakah waktu pembayaran sudah habis.
+  if (
+    order.expires_at &&
+    new Date(order.expires_at) < new Date()
+  ) {
+    const { error: expireError } = await supabase
+      .from("orders")
+      .update({ status: "expired" })
+      .eq("id", order.id);
+
+    if (expireError) {
+      console.error(
+        "[Expire Order Error]:",
+        expireError.message
+      );
+    } else {
+      await createOrderNotification({
+        userId: order.user_id,
+        type: "pembayaran",
+        title: "Pembayaran Kedaluwarsa",
+        message: `Batas waktu pembayaran pesanan ${order.order_code} telah habis.`,
+      });
+    }
+
+    return res.status(400).json({
+      message: "Waktu pembayaran pesanan telah habis.",
+    });
   }
 
   if (!midtrans.isConfigured()) {
@@ -662,41 +1138,71 @@ router.post("/:code/snap-token", async (req, res) => {
   }
 
   try {
-    const itemDetails = (order.order_items || []).map((it) => ({
-      id: String(it.ticket_types?.id || it.id),
-      price: it.unit_price,
-      quantity: it.quantity,
-      name: `${order.events?.title || "Event"} - ${it.ticket_types?.name || "Tiket"}`.slice(0, 50),
+    const itemDetails = (
+      order.order_items || []
+    ).map((item) => ({
+      id: String(
+        item.ticket_types?.id || item.id
+      ),
+      price: item.unit_price,
+      quantity: item.quantity,
+      name: `${
+        order.events?.title || "Event"
+      } - ${
+        item.ticket_types?.name || "Tiket"
+      }`.slice(0, 50),
     }));
 
     const buyer = await getBuyer(req.user.id);
 
-    const snapResult = await midtrans.createSnapTransaction({
-      orderId: order.order_code,
-      grossAmount: order.total_amount,
-      customerDetails: {
-        name: buyer.name || req.user.name || "Customer",
-        email: buyer.email || req.user.email || "customer@cuantix.com",
-        phone: buyer.phone || req.user.phone || "",
-      },
-      itemDetails,
-    });
+    const snapResult =
+      await midtrans.createSnapTransaction({
+        orderId: order.order_code,
+        grossAmount: order.total_amount,
+        customerDetails: {
+          name:
+            buyer.name ||
+            req.user.name ||
+            "Customer",
+          email:
+            buyer.email ||
+            req.user.email ||
+            "customer@cuantix.com",
+          phone:
+            buyer.phone ||
+            req.user.phone ||
+            "",
+        },
+        itemDetails,
+      });
 
-    try {
-      await supabase
-        .from("orders")
-        .update({ snap_token: snapResult.token })
-        .eq("id", order.id);
-    } catch {}
+    const { error: tokenError } = await supabase
+      .from("orders")
+      .update({
+        snap_token: snapResult.token,
+      })
+      .eq("id", order.id);
 
-    res.json({
+    if (tokenError) {
+      console.warn(
+        "[Snap Token Save Warning]:",
+        tokenError.message
+      );
+    }
+
+    return res.json({
       snap_token: snapResult.token,
       redirect_url: snapResult.redirect_url,
     });
-  } catch (err) {
-    res.status(500).json({
+  } catch (error) {
+    console.error(
+      "[Snap Token Error]:",
+      error.message
+    );
+
+    return res.status(500).json({
       message: "Gagal membuat Snap Token Midtrans",
-      error: err.message,
+      error: error.message,
     });
   }
 });
