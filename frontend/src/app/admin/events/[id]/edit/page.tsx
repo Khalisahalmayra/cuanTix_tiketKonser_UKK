@@ -77,12 +77,21 @@ export default function EditEventPage() {
     totalRevenue,
 
     // Section 4: Denah
-    layoutPreset,
+    venueId,
+    venueType,
+    stagePosition,
+    stageLabel,
+    setStageLabel,
+    hasCatwalk,
+    setHasCatwalk,
+    handleSelectVerifiedVenue,
+    handleSelectCustomVenue,
+    handleChangeVenueType,
+    handleChangeStagePosition,
     selectedZoneId,
     setSelectedZoneId,
     zones,
     customLayoutImage,
-    applyPresetLayout,
     addZone,
     updateZone,
     confirmDeleteZone,
@@ -201,6 +210,8 @@ export default function EditEventPage() {
           setIsCityOpen={setIsCityOpen}
           cityDropdownRef={cityDropdownRef}
           groupedCities={groupedCities}
+          selectedVenueId={venueId}
+          onSelectVerifiedVenue={handleSelectVerifiedVenue}
         />
 
         {/* SECTION 3: PENGATURAN TIKET */}
@@ -219,8 +230,19 @@ export default function EditEventPage() {
 
         {/* SECTION 4: PENGATURAN DENAH VENUE */}
         <SectionDenah
-          layoutPreset={layoutPreset}
-          applyPresetLayout={applyPresetLayout}
+          city={city}
+          venue={venue}
+          venueId={venueId}
+          venueType={venueType}
+          stagePosition={stagePosition}
+          stageLabel={stageLabel}
+          hasCatwalk={hasCatwalk}
+          onSelectVerifiedVenue={handleSelectVerifiedVenue}
+          onSelectCustomVenue={handleSelectCustomVenue}
+          onChangeVenueType={handleChangeVenueType}
+          onChangeStagePosition={handleChangeStagePosition}
+          onChangeStageLabel={setStageLabel}
+          onToggleCatwalk={setHasCatwalk}
           selectedZoneId={selectedZoneId}
           setSelectedZoneId={setSelectedZoneId}
           zones={zones}

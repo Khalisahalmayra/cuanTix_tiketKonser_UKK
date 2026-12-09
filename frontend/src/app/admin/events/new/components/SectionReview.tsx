@@ -196,7 +196,11 @@ export function SectionReview({
                   <AlertCircle className="h-4 w-4 text-amber-500" />
                 )}
                 <span className="text-gray-800">
-                  Denah panggung ({zones.length} zona)
+                  Denah panggung ({zones.length} zona · total kapasitas zona{" "}
+                  {zones
+                    .reduce((sum, z) => sum + (Number(z.capacity) || 0), 0)
+                    .toLocaleString("id-ID")}
+                  )
                 </span>
               </div>
             </div>

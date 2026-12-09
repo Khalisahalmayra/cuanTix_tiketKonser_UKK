@@ -1,6 +1,7 @@
 const express = require("express");
 const supabase = require("../config/database");
 const { isEventEnded } = require("../utils/eventSale");
+const { getActiveBookedSeatsForEvent } = require("../utils/seatReservations");
 
 const router = express.Router();
 
@@ -103,6 +104,7 @@ router.get("/:slug", async (req, res) => {
   }
 
   const ended = isEventEnded(data);
+  const bookedSeats = await getActiveBookedSeatsForEvent(data.id);
 
   res.json({
     id: data.id,
@@ -129,6 +131,7 @@ router.get("/:slug", async (req, res) => {
 
     denah,
     seating_layout: layout,
+    booked_seats: bookedSeats,
     tickets: (data.ticket_types || [])
       .filter((t) => t.is_active !== false)
       .map((t, idx) => {

@@ -1,4 +1,21 @@
 import { LucideIcon } from "lucide-react";
+import type {
+  SeatingZone,
+  SeatingPreset,
+  VenueType,
+  StagePosition,
+  VenueMeta,
+  VenuePresetDefinition,
+} from "@/types/seating";
+
+export type {
+  SeatingZone,
+  SeatingPreset,
+  VenueType,
+  StagePosition,
+  VenueMeta,
+  VenuePresetDefinition,
+};
 
 export type TicketItem = {
   id?: number | string;
@@ -13,21 +30,6 @@ export type TicketItem = {
   color: string;
   gate: string;
 };
-
-export type SeatingZone = {
-  id: string;
-  name: string;
-  ticketName: string;
-  capacity: number;
-  color: string;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  type: "standing" | "seated";
-};
-
-export type SeatingPreset = "standing_seated" | "all_seated" | "festival_ground";
 
 export type CategoryItem = {
   id: number;

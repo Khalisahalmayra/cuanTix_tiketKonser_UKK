@@ -1,29 +1,20 @@
 /* eslint-disable @next/next/no-img-element */
 "use client";
 
-import React, { useState } from "react";
-import { Info, ZoomIn, X } from "lucide-react";
+import React, { useMemo, useState } from "react";
+import { Armchair, Footprints, Info, ZoomIn, X } from "lucide-react";
+import {
+  BookedSeatRecord,
+  SelectedSeatItem,
+  SeatingLayout,
+  SeatingZone,
+} from "@/types/seating";
+import { getVenueById, VENUE_TYPE_META } from "@/data/venues";
+import { resolveStagePosition, resolveVenueType } from "@/utils/seating";
+import VenueMapCanvas from "@/components/seating/VenueMapCanvas";
+import SeatGridPicker from "@/components/seating/SeatGridPicker";
 
-export type SeatingZone = {
-  id: string;
-  name: string;
-  ticketName?: string;
-  capacity?: number;
-  color?: string;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  type?: "standing" | "seated" | string;
-};
-
-export type SeatingLayout = {
-  preset?: string;
-  total_capacity?: number;
-  svg_string?: string;
-  image_url?: string | null;
-  zones?: SeatingZone[];
-};
+export type { SeatingZone, SeatingLayout };
 
 interface EventSeatingViewerProps {
   seatingLayout?: SeatingLayout | null;
@@ -31,6 +22,12 @@ interface EventSeatingViewerProps {
   eventTitle?: string;
   highlightedTicketName?: string | null;
   onSelectTicketName?: (ticketName: string) => void;
+  bookedSeats?: BookedSeatRecord[];
+  selectedSeats?: SelectedSeatItem[];
+  interactiveSeats?: boolean;
+  maxSelectableSeats?: number;
+  onToggleSeat?: (seat: SelectedSeatItem) => void;
+  showSeatInspect?: boolean;
 }
 
 export default function EventSeatingViewer({
@@ -39,16 +36,71 @@ export default function EventSeatingViewer({
   eventTitle = "Event",
   highlightedTicketName,
   onSelectTicketName,
+  bookedSeats = [],
+  selectedSeats = [],
+  interactiveSeats = false,
+  maxSelectableSeats = 4,
+  onToggleSeat,
+  showSeatInspect = true,
 }: EventSeatingViewerProps) {
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [inspectedZoneId, setInspectedZoneId] = useState<string | null>(null);
 
-  // 1. Prioritas: Cek apakah ada denah gambar kustom (dari image_url atau denahUrl non-data-url)
+  // 1. Cek apakah ada denah gambar kustom (bukan data URL svg internal)
   const customImageUrl =
     seatingLayout?.image_url ||
     (denahUrl && !denahUrl.startsWith("data:") ? denahUrl : null);
 
-  const zones = Array.isArray(seatingLayout?.zones) ? seatingLayout.zones : [];
+  const zones = useMemo(
+    () => (Array.isArray(seatingLayout?.zones) ? seatingLayout.zones : []),
+    [seatingLayout]
+  );
   const hasZones = zones.length > 0;
+
+  const venueType = resolveVenueType(seatingLayout);
+  const stagePosition = resolveStagePosition(seatingLayout);
+  const venueTypeMeta = VENUE_TYPE_META[venueType];
+  const refCapacity =
+    seatingLayout?.venueMeta?.verifiedCapacity ||
+    getVenueById(seatingLayout?.venueId)?.verifiedCapacity ||
+    null;
+
+  const isTargetZone = (z: SeatingZone) => {
+    if (!highlightedTicketName) return false;
+    const target = highlightedTicketName.trim().toLowerCase();
+    const zTicket = (z.ticketName || "").trim().toLowerCase();
+    const zName = z.name.trim().toLowerCase();
+    return zTicket === target || zName === target;
+  };
+
+  const highlightedZoneIds = useMemo(() => {
+    const ids = zones.filter((z) => isTargetZone(z)).map((z) => z.id);
+    if (inspectedZoneId && !ids.includes(inspectedZoneId)) {
+      ids.push(inspectedZoneId);
+    }
+    return ids;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [zones, highlightedTicketName, inspectedZoneId]);
+
+  const inspectedZone = useMemo(() => {
+    if (inspectedZoneId) {
+      const found = zones.find((z) => z.id === inspectedZoneId);
+      if (
+        found &&
+        (!interactiveSeats || !highlightedTicketName || isTargetZone(found))
+      ) {
+        return found;
+      }
+    }
+    if (interactiveSeats && highlightedTicketName) {
+      const matchedSeated = zones.find(
+        (z) => isTargetZone(z) && z.type === "seated" && z.isNumbered !== false
+      );
+      if (matchedSeated) return matchedSeated;
+    }
+    return null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inspectedZoneId, zones, interactiveSeats, highlightedTicketName]);
 
   // Jika tidak ada denah gambar maupun zona SVG
   if (!customImageUrl && !hasZones) {
@@ -67,20 +119,19 @@ export default function EventSeatingViewer({
           <img
             src={customImageUrl}
             alt={`Denah venue ${eventTitle}`}
-            className="mx-auto max-h-[460px] w-full object-contain cursor-pointer transition duration-200 group-hover:scale-[1.01]"
+            className="mx-auto max-h-[460px] w-full cursor-pointer object-contain transition duration-200 group-hover:scale-[1.01]"
             onClick={() => setIsModalOpen(true)}
           />
           <button
             type="button"
             onClick={() => setIsModalOpen(true)}
-            className="absolute bottom-4 right-4 flex items-center gap-1.5 rounded-full bg-black/70 px-3 py-1.5 text-xs font-semibold text-white shadow backdrop-blur-xs transition hover:bg-black/85 cursor-pointer"
+            className="absolute bottom-4 right-4 flex cursor-pointer items-center gap-1.5 rounded-full bg-black/70 px-3 py-1.5 text-xs font-semibold text-white shadow backdrop-blur-xs transition hover:bg-black/85"
           >
             <ZoomIn className="h-3.5 w-3.5" />
             <span>Perbesar Denah</span>
           </button>
         </div>
 
-        {/* Modal Pratinjau Denah Resolusi Penuh */}
         {isModalOpen && (
           <div
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
@@ -93,7 +144,7 @@ export default function EventSeatingViewer({
               <button
                 type="button"
                 onClick={() => setIsModalOpen(false)}
-                className="absolute right-3 top-3 z-10 flex h-8 w-8 items-center justify-center rounded-full bg-slate-900/70 text-white transition hover:bg-slate-900 cursor-pointer"
+                className="absolute right-3 top-3 z-10 flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-slate-900/70 text-white transition hover:bg-slate-900"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -109,146 +160,117 @@ export default function EventSeatingViewer({
     );
   }
 
-  // B. RENDER JIKA ZONES TERSEDIA (SVG INTERAKTIF)
-  const isTargetZone = (z: SeatingZone) => {
-    if (!highlightedTicketName) return false;
-    const target = highlightedTicketName.trim().toLowerCase();
-    const zTicket = (z.ticketName || "").trim().toLowerCase();
-    const zName = z.name.trim().toLowerCase();
-    return zTicket === target || zName === target;
-  };
-
+  // B. RENDER DENAH VENUE REALISTIS + KURSI INDIVIDUAL
   const handleZoneClick = (z: SeatingZone) => {
     const targetTicket = z.ticketName || z.name;
     if (targetTicket && onSelectTicketName) {
       onSelectTicketName(targetTicket);
     }
+    if (showSeatInspect) {
+      setInspectedZoneId((prev) =>
+        interactiveSeats ? z.id : prev === z.id ? null : z.id
+      );
+    }
   };
+
+  const hasSeatedZones = zones.some((z) => z.type === "seated");
+  const hasStandingZones = zones.some((z) => z.type !== "seated");
 
   return (
     <div className="space-y-4">
+      {/* Header Info Karakteristik Venue */}
+      {(seatingLayout?.venueName || venueType !== "custom") && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-purple-100 bg-purple-50/40 px-3.5 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${venueTypeMeta.badgeColor}`}
+            >
+              {venueTypeMeta.label}
+            </span>
+            {seatingLayout?.venueName && (
+              <span className="font-bold text-gray-900">
+                {seatingLayout.venueName}
+              </span>
+            )}
+            {refCapacity && (
+              <span className="rounded-md bg-white px-2 py-0.5 text-[10px] font-semibold text-purple-700 border border-purple-200">
+                Ref. Venue: {refCapacity}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-3 text-[11px] font-semibold text-gray-600">
+            {hasStandingZones && (
+              <span className="flex items-center gap-1">
+                <Footprints className="h-3.5 w-3.5 text-[#E91E8C]" />
+                Standing
+              </span>
+            )}
+            {hasSeatedZones && (
+              <span className="flex items-center gap-1">
+                <Armchair className="h-3.5 w-3.5 text-[#7C3AED]" />
+                Seated
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Container SVG Denah Panggung */}
       <div className="relative aspect-[16/10] w-full overflow-hidden rounded-2xl border border-slate-800 bg-slate-950 p-2 shadow-inner">
-        <svg
-          viewBox="0 0 800 500"
-          className="h-full w-full select-none"
-          xmlns="http://www.w3.org/2000/svg"
-        >
-          <defs>
-            <linearGradient id="detailStageGlow" x1="0%" y1="0%" x2="0%" y2="100%">
-              <stop offset="0%" stopColor="#7C3AED" stopOpacity="0.38" />
-              <stop offset="100%" stopColor="#E91E8C" stopOpacity="0.0" />
-            </linearGradient>
-            <filter id="zoneGlow" x="-20%" y="-20%" width="140%" height="140%">
-              <feDropShadow dx="0" dy="0" stdDeviation="4" floodColor="#FFFFFF" floodOpacity="0.6" />
-            </filter>
-          </defs>
-
-          {/* Efek Sorot Panggung */}
-          <path
-            d="M 220 25 L 260 95 L 540 95 L 580 25 Z"
-            fill="url(#detailStageGlow)"
-          />
-
-          {/* Panggung Utama */}
-          <rect
-            x="220"
-            y="24"
-            width="360"
-            height="46"
-            rx="8"
-            fill="#1E293B"
-            stroke="#7C3AED"
-            strokeWidth="2"
-          />
-          <text
-            x="400"
-            y="52"
-            fontFamily="sans-serif"
-            fontSize="14"
-            fontWeight="900"
-            fill="#F8FAFC"
-            textAnchor="middle"
-            letterSpacing="3"
-          >
-            ★ PANGGUNG / STAGE ★
-          </text>
-
-          {/* Zona-Zona Penonton */}
-          {zones.map((z) => {
-            const isHighlighted = isTargetZone(z);
-            const zoneColor = z.color || "#7C3AED";
-
-            return (
-              <g
-                key={z.id}
-                onClick={() => handleZoneClick(z)}
-                className="cursor-pointer transition-all duration-200"
-                filter={isHighlighted ? "url(#zoneGlow)" : undefined}
-              >
-                <rect
-                  x={z.x}
-                  y={z.y}
-                  width={z.width}
-                  height={z.height}
-                  rx="12"
-                  ry="12"
-                  fill={zoneColor}
-                  fillOpacity={isHighlighted ? 0.45 : 0.22}
-                  stroke={isHighlighted ? "#FFFFFF" : zoneColor}
-                  strokeWidth={isHighlighted ? 3.5 : 2}
-                  className="transition-all hover:fill-opacity-40"
-                />
-                <text
-                  x={z.x + z.width / 2}
-                  y={z.y + z.height / 2 - 6}
-                  fontFamily="sans-serif"
-                  fontSize="13"
-                  fontWeight="800"
-                  fill="#F8FAFC"
-                  textAnchor="middle"
-                >
-                  {z.name}
-                </text>
-                <text
-                  x={z.x + z.width / 2}
-                  y={z.y + z.height / 2 + 14}
-                  fontFamily="sans-serif"
-                  fontSize="11"
-                  fontWeight="600"
-                  fill="#94A3B8"
-                  textAnchor="middle"
-                >
-                  {z.ticketName ? `Kategori ${z.ticketName}` : `${z.capacity || 0} Kapasitas`}
-                </text>
-              </g>
-            );
-          })}
-        </svg>
+        <VenueMapCanvas
+          zones={zones}
+          venueId={seatingLayout?.venueId}
+          venueType={venueType}
+          stagePosition={stagePosition}
+          stageLabel={seatingLayout?.stageLabel || "PANGGUNG / STAGE"}
+          hasCatwalk={Boolean(seatingLayout?.hasCatwalk)}
+          highlightedZoneIds={highlightedZoneIds}
+          bookedSeats={bookedSeats}
+          selectedSeats={selectedSeats}
+          onZoneClick={handleZoneClick}
+        />
 
         {/* Petunjuk Interaksi */}
-        <div className="pointer-events-none absolute bottom-2.5 right-3 flex items-center gap-1.5 rounded-full bg-slate-900/80 px-2.5 py-1 text-[11px] font-medium text-slate-300 backdrop-blur-xs">
+        <div className="pointer-events-none absolute bottom-2.5 right-3 flex items-center gap-1.5 rounded-full bg-slate-900/85 px-2.5 py-1 text-[11px] font-medium text-slate-300 backdrop-blur-xs">
           <Info className="h-3 w-3 text-purple-400" />
-          <span>Klik zona untuk melihat tiket</span>
+          <span>
+            {interactiveSeats
+              ? "Klik zona untuk melihat tiket & pilih kursi"
+              : "Klik zona untuk melihat detail kategori & kursi"}
+          </span>
         </div>
       </div>
 
-      {/* Legend Kategori & Warna Zona */}
+      {/* Panel Susunan Kursi Individual (Muncul saat Zona Seated Diklik / Dipilih) */}
+      {showSeatInspect && inspectedZone && (
+        <SeatGridPicker
+          zone={inspectedZone}
+          bookedSeats={bookedSeats}
+          selectedSeats={selectedSeats}
+          maxSelectable={maxSelectableSeats}
+          readOnly={!interactiveSeats || inspectedZone.isNumbered === false}
+          onToggleSeat={onToggleSeat}
+          onClose={() => setInspectedZoneId(null)}
+        />
+      )}
+
+      {/* Legend Kategori, Tipe Zona & Warna */}
       <div className="rounded-xl border border-gray-100 bg-gray-50/70 p-3.5">
         <p className="mb-2.5 text-xs font-bold uppercase tracking-wider text-gray-500">
           Keterangan Zona & Kategori
         </p>
-        <div className="flex flex-wrap gap-2.5">
+        <div className="flex flex-wrap gap-2">
           {zones.map((z) => {
-            const isHighlighted = isTargetZone(z);
+            const isHighlighted = highlightedZoneIds.includes(z.id);
             const zoneColor = z.color || "#7C3AED";
+            const isSeated = z.type === "seated";
 
             return (
               <button
                 key={z.id}
                 type="button"
                 onClick={() => handleZoneClick(z)}
-                className={`inline-flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
                   isHighlighted
                     ? "border-purple-400 bg-purple-50 text-purple-900 shadow-xs ring-2 ring-purple-200"
                     : "border-gray-200 bg-white text-gray-700 hover:border-gray-300 hover:bg-gray-50"
@@ -259,6 +281,15 @@ export default function EventSeatingViewer({
                   style={{ backgroundColor: zoneColor }}
                 />
                 <span className="font-bold">{z.name}</span>
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                    isSeated
+                      ? "bg-purple-100 text-purple-700"
+                      : "bg-pink-100 text-pink-700"
+                  }`}
+                >
+                  {isSeated ? "Seated" : "Standing"}
+                </span>
                 {z.ticketName && z.ticketName !== z.name && (
                   <span className="text-[11px] font-medium text-gray-500">
                     ({z.ticketName})
@@ -266,7 +297,7 @@ export default function EventSeatingViewer({
                 )}
                 {z.capacity ? (
                   <span className="rounded bg-gray-100 px-1 py-0.5 text-[10px] text-gray-500">
-                    {z.capacity} kuota
+                    {z.capacity} kuota zona
                   </span>
                 ) : null}
               </button>

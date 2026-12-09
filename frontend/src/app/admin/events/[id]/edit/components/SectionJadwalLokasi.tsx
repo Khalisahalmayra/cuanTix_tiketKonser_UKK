@@ -1,9 +1,10 @@
 "use client";
 
 import React from "react";
-import { Calendar, Clock, MapPin, ChevronDown, Search, Check } from "lucide-react";
+import { Calendar, Clock, MapPin, ChevronDown, Search, Check, Building2 } from "lucide-react";
 import { POPULAR_CITIES } from "@/data/cities";
-import { DurationInfo } from "../types";
+import { getVenuesByCity, VENUE_TYPE_META } from "@/data/venues";
+import { DurationInfo, VenuePresetDefinition } from "../types";
 
 interface SectionJadwalLokasiProps {
   startAt: string;
@@ -25,6 +26,8 @@ interface SectionJadwalLokasiProps {
   setIsCityOpen: (val: boolean) => void;
   cityDropdownRef: React.RefObject<HTMLDivElement | null>;
   groupedCities: Record<string, string[]>;
+  selectedVenueId?: string;
+  onSelectVerifiedVenue?: (v: VenuePresetDefinition) => void;
 }
 
 export function SectionJadwalLokasi({
@@ -47,7 +50,10 @@ export function SectionJadwalLokasi({
   setIsCityOpen,
   cityDropdownRef,
   groupedCities,
+  selectedVenueId,
+  onSelectVerifiedVenue,
 }: SectionJadwalLokasiProps) {
+  const cityVenues = getVenuesByCity(city);
   return (
     <section
       id="jadwal"
@@ -213,6 +219,41 @@ export function SectionJadwalLokasi({
             />
           </div>
         </div>
+
+        {/* Pilihan Cepat Venue Konser Terkenal di Kota Ini */}
+        {cityVenues.length > 0 && onSelectVerifiedVenue && (
+          <div className="rounded-xl border border-purple-100 bg-purple-50/40 p-3.5">
+            <p className="mb-2 flex items-center gap-1.5 text-[11px] font-bold text-purple-900">
+              <Building2 className="h-3.5 w-3.5 text-[#7C3AED]" />
+              Rekomendasi Venue Konser di {city} (klik untuk isi lokasi & template denah):
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {cityVenues.map((v) => {
+                const active = selectedVenueId === v.id || venue.trim() === v.name;
+                return (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => onSelectVerifiedVenue(v)}
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition cursor-pointer ${
+                      active
+                        ? "border-[#7C3AED] bg-[#7C3AED] text-white shadow-xs"
+                        : "border-purple-200 bg-white text-gray-700 hover:border-[#7C3AED] hover:text-[#7C3AED]"
+                    }`}
+                  >
+                    {v.name}{" "}
+                    <span className={active ? "text-purple-100" : "text-gray-400"}>
+                      ({VENUE_TYPE_META[v.venueType].label})
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-2 text-[10px] text-purple-800/80">
+              Catatan: Template denah yang dimuat hanya konfigurasi awal. Jumlah kursi, kapasitas zona, dan kuota tiket tetap Anda atur pada Langkah 3 &amp; 4.
+            </p>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>

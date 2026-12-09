@@ -11,6 +11,10 @@ import {
   TicketItem,
   SeatingZone,
   SeatingPreset,
+  VenueType,
+  StagePosition,
+  VenueMeta,
+  VenuePresetDefinition,
 } from "../types";
 import {
   API_BASE,
@@ -19,8 +23,17 @@ import {
 } from "../constants";
 import {
   calculateDuration,
-  generateSvgString,
 } from "../utils";
+import {
+  buildVenueSeatingLayout,
+  buildZonesFromSpecs,
+  getTemplateZonesForVenueType,
+  getVenueById,
+} from "@/data/venues";
+import {
+  generateVenueSvgString,
+  transformZonesForStageChange,
+} from "@/utils/seating";
 
 export function useAddEvent() {
   const router = useRouter();
@@ -40,13 +53,14 @@ export function useAddEvent() {
   // Section B: Jadwal & Lokasi
   const [startAt, setStartAt] = useState("");
   const [endAt, setEndAt] = useState("");
-  const [city, setCity] = useState("Jakarta");
+  const [city, setCityRaw] = useState("Jakarta");
   const [venue, setVenue] = useState("");
   const [venueAddress, setVenueAddress] = useState("");
   const [locationInfo, setLocationInfo] = useState("");
   const [citySearch, setCitySearch] = useState("");
   const [isCityOpen, setIsCityOpen] = useState(false);
   const cityDropdownRef = useRef<HTMLDivElement>(null);
+  const emptyTicketZoneIdsRef = useRef<Record<string, string[]>>({});
 
   // Section C: Pengaturan Tiket (Auto initialized with VIP and Regular)
   const [tickets, setTickets] = useState<TicketItem[]>([
@@ -78,46 +92,21 @@ export function useAddEvent() {
   const [ticketPresetMenuOpen, setTicketPresetMenuOpen] = useState(false);
 
   // Section D: Pengaturan Denah Venue
-  const [layoutPreset, setLayoutPreset] = useState<SeatingPreset>("standing_seated");
-  const [selectedZoneId, setSelectedZoneId] = useState<string | null>("zone-1");
-  const [zones, setZones] = useState<SeatingZone[]>([
-    {
-      id: "zone-1",
-      name: "VIP Front Row",
-      ticketName: "VIP",
-      capacity: 250,
-      color: "#7C3AED",
-      x: 230,
-      y: 110,
-      width: 340,
-      height: 90,
-      type: "standing",
-    },
-    {
-      id: "zone-2",
-      name: "Festival A (Tengah)",
-      ticketName: "Regular",
-      capacity: 400,
-      color: "#059669",
-      x: 140,
-      y: 220,
-      width: 250,
-      height: 120,
-      type: "standing",
-    },
-    {
-      id: "zone-3",
-      name: "Festival B (Belakang)",
-      ticketName: "Regular",
-      capacity: 350,
-      color: "#0D9488",
-      x: 410,
-      y: 220,
-      width: 250,
-      height: 120,
-      type: "standing",
-    },
-  ]);
+  const [venueId, setVenueId] = useState<string | undefined>(undefined);
+  const [venueType, setVenueType] = useState<VenueType>("indoor_arena");
+  const [stagePosition, setStagePosition] = useState<StagePosition>("top");
+  const [stageLabel, setStageLabel] = useState<string>("PANGGUNG UTAMA / MAIN STAGE");
+  const [hasCatwalk, setHasCatwalk] = useState<boolean>(false);
+  const [venueMeta, setVenueMeta] = useState<VenueMeta | undefined>(undefined);
+  const [layoutPreset, setLayoutPreset] = useState<SeatingPreset>("indoor_arena");
+  const defaultInitZones = buildZonesFromSpecs(
+    getTemplateZonesForVenueType("indoor_arena"),
+    [{ name: "VIP" }, { name: "Regular" }]
+  );
+  const [selectedZoneId, setSelectedZoneId] = useState<string | null>(
+    defaultInitZones[0]?.id || null
+  );
+  const [zones, setZones] = useState<SeatingZone[]>(defaultInitZones);
   const [customLayoutImage, setCustomLayoutImage] = useState<string | null>(null);
   const [customImageFile, setCustomImageFile] = useState<File | null>(null);
 
@@ -201,14 +190,15 @@ export function useAddEvent() {
   const handleCustomImageChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     if (!f) return;
-    if (!["image/jpeg", "image/png", "image/webp", "image/svg+xml"].includes(f.type)) {
-      setErrorMessage("Format file denah harus JPG, PNG, WEBP, atau SVG.");
+    if (!["image/jpeg", "image/png", "image/webp"].includes(f.type)) {
+      setErrorMessage("Format file denah harus JPG, PNG, atau WEBP.");
       return;
     }
-    if (f.size > 3 * 1024 * 1024) {
-      setErrorMessage("Ukuran denah maksimal 3 MB.");
+    if (f.size > 2 * 1024 * 1024) {
+      setErrorMessage("Ukuran denah maksimal 2 MB.");
       return;
     }
+    setErrorMessage("");
     setCustomImageFile(f);
     setCustomLayoutImage(URL.createObjectURL(f));
   };
@@ -250,13 +240,57 @@ export function useAddEvent() {
   };
 
   const updateTicket = (id: string, patch: Partial<TicketItem>) => {
+    const currentTicket = tickets.find((t) => t.id === id);
     setTickets((prev) =>
       prev.map((t) => (t.id === id ? { ...t, ...patch } : t))
     );
+
+    if (
+      currentTicket &&
+      patch.name !== undefined &&
+      patch.name !== currentTicket.name
+    ) {
+      const ticketKey = String(id);
+      const oldName = currentTicket.name;
+      const nextName = patch.name;
+
+      if (oldName.trim() !== "") {
+        const matchedZoneIds = zones
+          .filter((z) => z.ticketName === oldName)
+          .map((z) => z.id);
+        if (nextName.trim() === "") {
+          if (matchedZoneIds.length > 0) {
+            emptyTicketZoneIdsRef.current[ticketKey] = matchedZoneIds;
+          }
+        } else {
+          delete emptyTicketZoneIdsRef.current[ticketKey];
+        }
+        if (matchedZoneIds.length > 0) {
+          setZones((prev) =>
+            prev.map((z) =>
+              z.ticketName === oldName ? { ...z, ticketName: nextName } : z
+            )
+          );
+        }
+      } else if (nextName.trim() !== "") {
+        const trackedIds = emptyTicketZoneIdsRef.current[ticketKey];
+        if (trackedIds && trackedIds.length > 0) {
+          setZones((prev) =>
+            prev.map((z) =>
+              trackedIds.includes(z.id) && z.ticketName === ""
+                ? { ...z, ticketName: nextName }
+                : z
+            )
+          );
+          delete emptyTicketZoneIdsRef.current[ticketKey];
+        }
+      }
+    }
   };
 
   const confirmDeleteTicket = () => {
     if (!ticketToDelete) return;
+    delete emptyTicketZoneIdsRef.current[String(ticketToDelete.id)];
     setTickets((prev) => prev.filter((t) => t.id !== ticketToDelete.id));
     setZones((prev) =>
       prev.map((z) =>
@@ -284,12 +318,103 @@ export function useAddEvent() {
     return availableTickets[fallbackIdx]?.name?.trim() || defaultName;
   };
 
+  const setCity = (nextCity: string) => {
+    setCityRaw(nextCity);
+    const nextCityNorm = nextCity.trim().toLowerCase();
+    const matchedVenue = getVenueById(venueId);
+    const metaCityNorm = venueMeta?.city?.trim().toLowerCase();
+    const mismatchVenue =
+      Boolean(matchedVenue) &&
+      matchedVenue!.city.trim().toLowerCase() !== nextCityNorm;
+    const mismatchMeta =
+      Boolean(metaCityNorm) && metaCityNorm !== nextCityNorm;
+
+    if (mismatchVenue || mismatchMeta) {
+      setVenueId(undefined);
+      setVenueMeta(undefined);
+      setHasCatwalk(false);
+      if (matchedVenue && venue.trim() === matchedVenue.name) {
+        setVenue("");
+      }
+      if (matchedVenue && venueAddress.trim() === matchedVenue.address) {
+        setVenueAddress("");
+      }
+    }
+  };
+
+  // Venue & Seating Preset Handlers
+  const handleSelectVerifiedVenue = (selected: VenuePresetDefinition) => {
+    emptyTicketZoneIdsRef.current = {};
+    const built = buildVenueSeatingLayout(selected, tickets);
+    setVenueId(selected.id);
+    setVenue(selected.name);
+    setVenueAddress(selected.address);
+    setVenueType(selected.venueType);
+    setStagePosition(selected.defaultStagePosition);
+    setHasCatwalk(Boolean(selected.hasCatwalk));
+    setVenueMeta(built.venueMeta);
+    setLayoutPreset(selected.venueType);
+    const nextZones = built.zones || [];
+    setZones(nextZones);
+    setSelectedZoneId(nextZones[0]?.id || null);
+  };
+
+  const handleSelectCustomVenue = (targetType: VenueType) => {
+    emptyTicketZoneIdsRef.current = {};
+    setVenueId("custom");
+    setVenueMeta(undefined);
+    setHasCatwalk(false);
+    const resolvedType = targetType === "custom" ? "convention_hall" : targetType;
+    setVenueType(resolvedType);
+    setLayoutPreset(resolvedType);
+    const specs = getTemplateZonesForVenueType(resolvedType);
+    const nextZones = buildZonesFromSpecs(specs, tickets);
+    setZones(nextZones);
+    setSelectedZoneId(nextZones[0]?.id || null);
+  };
+
+  const handleChangeVenueType = (targetType: VenueType) => {
+    emptyTicketZoneIdsRef.current = {};
+    setVenueId("custom");
+    setVenueMeta(undefined);
+    setHasCatwalk(false);
+    setVenueType(targetType);
+    setLayoutPreset(targetType);
+    const specs = getTemplateZonesForVenueType(targetType);
+    const nextZones = buildZonesFromSpecs(specs, tickets);
+    setZones(nextZones);
+    setSelectedZoneId(nextZones[0]?.id || null);
+  };
+
+  const handleChangeStagePosition = (nextPos: StagePosition) => {
+    setZones((prev) => transformZonesForStageChange(prev, stagePosition, nextPos));
+    setStagePosition(nextPos);
+  };
+
   // Seating Preset Changes
   const applyPresetLayout = (
     preset: SeatingPreset,
     ticketsList: TicketItem[] = tickets
   ) => {
+    emptyTicketZoneIdsRef.current = {};
+    setVenueId("custom");
+    setVenueMeta(undefined);
+    setHasCatwalk(false);
     setLayoutPreset(preset);
+    if (
+      preset === "stadium" ||
+      preset === "indoor_arena" ||
+      preset === "convention_hall" ||
+      preset === "auditorium" ||
+      preset === "outdoor_festival"
+    ) {
+      setVenueType(preset);
+      const specs = getTemplateZonesForVenueType(preset);
+      const nextZones = buildZonesFromSpecs(specs, ticketsList);
+      setZones(nextZones);
+      setSelectedZoneId(nextZones[0]?.id || null);
+      return;
+    }
     if (preset === "standing_seated") {
       setZones([
         {
@@ -460,6 +585,13 @@ export function useAddEvent() {
   };
 
   const updateZone = (id: string, patch: Partial<SeatingZone>) => {
+    if (patch.ticketName !== undefined) {
+      for (const key of Object.keys(emptyTicketZoneIdsRef.current)) {
+        emptyTicketZoneIdsRef.current[key] = emptyTicketZoneIdsRef.current[
+          key
+        ].filter((zid) => zid !== id);
+      }
+    }
     setZones((prev) =>
       prev.map((z) => (z.id === id ? { ...z, ...patch } : z))
     );
@@ -540,16 +672,39 @@ export function useAddEvent() {
           credentials: "include",
           body: fd,
         });
-        const denahData = await denahUp.json();
-        if (denahUp.ok && denahData.url) {
-          denahImageUrl = denahData.url;
+        const denahData = await denahUp.json().catch(() => ({}));
+        if (!denahUp.ok || !denahData?.url) {
+          throw new Error(
+            denahData?.message || "Gagal mengunggah gambar denah"
+          );
         }
+        denahImageUrl = denahData.url;
       }
 
+      const safeDenahImageUrl =
+        denahImageUrl && !denahImageUrl.startsWith("blob:")
+          ? denahImageUrl
+          : customLayoutImage && !customLayoutImage.startsWith("blob:")
+          ? customLayoutImage
+          : null;
+
       // 3. Prepare Seating Layout Data
-      const svgString = generateSvgString(zones);
+      const svgString = generateVenueSvgString(zones, {
+        venueId,
+        stagePosition,
+        stageLabel,
+        venueType,
+        hasCatwalk,
+      });
       const seatingLayoutData = {
         preset: layoutPreset,
+        venueId,
+        venueName: venue.trim() || undefined,
+        venueType,
+        stagePosition,
+        stageLabel,
+        hasCatwalk,
+        venueMeta,
         zones: zones.map((z) => ({
           id: z.id,
           name: z.name,
@@ -561,10 +716,18 @@ export function useAddEvent() {
           width: z.width,
           height: z.height,
           type: z.type,
+          shape: z.shape,
+          rows: z.rows,
+          cols: z.cols,
+          rowPrefix: z.rowPrefix,
+          isNumbered: z.isNumbered,
+          isBalcony: z.isBalcony,
+          isTribune: z.isTribune,
+          sectionLabel: z.sectionLabel,
         })),
         total_capacity: totalZoneCapacity,
         svg_string: svgString,
-        image_url: denahImageUrl || customLayoutImage || null,
+        image_url: safeDenahImageUrl,
       };
 
       // 4. Prepare Tickets Data
@@ -697,6 +860,18 @@ export function useAddEvent() {
     totalRevenue,
 
     // Section D
+    venueId,
+    venueType,
+    stagePosition,
+    setStagePosition,
+    stageLabel,
+    setStageLabel,
+    hasCatwalk,
+    setHasCatwalk,
+    handleSelectVerifiedVenue,
+    handleSelectCustomVenue,
+    handleChangeVenueType,
+    handleChangeStagePosition,
     layoutPreset,
     selectedZoneId,
     setSelectedZoneId,

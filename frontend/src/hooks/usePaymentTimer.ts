@@ -15,6 +15,20 @@ export function startPaymentTimer() {
   } catch {}
 }
 
+
+
+export function getPaymentDeadline(): string | null {
+  try {
+    const deadline = Number(sessionStorage.getItem(KEY));
+
+    if (!deadline || !Number.isFinite(deadline)) return null;
+
+    return new Date(deadline).toISOString();
+  } catch {
+    return null;
+  }
+}
+
 /** Hapus timer (panggil setelah pembayaran selesai). */
 export function clearPaymentTimer() {
   try {

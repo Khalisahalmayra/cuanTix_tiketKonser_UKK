@@ -1,85 +1,142 @@
+
 const crypto = require("crypto");
 const path = require("path");
 const dotenv = require("dotenv");
 
-/**
- * Midtrans Service untuk CuanTix
- * Mendukung Snap API dan Core API untuk verifikasi status transaksi
- */
-
 function getConfig() {
-  // Jika MIDTRANS_SERVER_KEY belum ada atau kosong di memory, coba baca ulang backend/.env
-  if (!process.env.MIDTRANS_SERVER_KEY || process.env.MIDTRANS_SERVER_KEY.trim() === "") {
+  if (
+    !process.env.MIDTRANS_SERVER_KEY ||
+    process.env.MIDTRANS_SERVER_KEY.trim() === ""
+  ) {
     try {
-      dotenv.config({ path: path.resolve(__dirname, "../.env"), override: true });
+      dotenv.config({
+        path: path.resolve(__dirname, "../.env"),
+        override: true,
+      });
     } catch {}
   }
 
   const serverKey = (process.env.MIDTRANS_SERVER_KEY || "").trim();
   const clientKey = (process.env.MIDTRANS_CLIENT_KEY || "").trim();
+
   const isProduction =
-    String(process.env.MIDTRANS_IS_PRODUCTION || "").toLowerCase() === "true";
-
-  const snapBaseUrl = isProduction
-    ? "https://app.midtrans.com/snap/v1"
-    : "https://app.sandbox.midtrans.com/snap/v1";
-
-  const coreApiBaseUrl = isProduction
-    ? "https://api.midtrans.com/v2"
-    : "https://api.sandbox.midtrans.com/v2";
+    String(process.env.MIDTRANS_IS_PRODUCTION || "").toLowerCase() ===
+    "true";
 
   return {
     serverKey,
     clientKey,
     isProduction,
-    snapBaseUrl,
-    coreApiBaseUrl,
+    snapBaseUrl: isProduction
+      ? "https://app.midtrans.com/snap/v1"
+      : "https://app.sandbox.midtrans.com/snap/v1",
+    coreApiBaseUrl: isProduction
+      ? "https://api.midtrans.com/v2"
+      : "https://api.sandbox.midtrans.com/v2",
   };
 }
 
 function isConfigured() {
-  const { serverKey } = getConfig();
-  return Boolean(serverKey && serverKey.trim().length > 0);
+  return Boolean(getConfig().serverKey);
 }
 
 function getAuthHeader() {
   const { serverKey } = getConfig();
-  return "Basic " + Buffer.from(serverKey + ":").toString("base64");
+
+  return (
+    "Basic " +
+    Buffer.from(serverKey + ":").toString("base64")
+  );
 }
 
-/**
- * Membuat Snap Token dan redirect URL dari Midtrans
- */
+// Format waktu sekarang untuk konfigurasi expiry Midtrans.
+function formatMidtransStartTime(date = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Jakarta",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+
+  const get = (type) =>
+    parts.find((part) => part.type === type)?.value;
+
+  return `${get("year")}-${get("month")}-${get("day")} ${get(
+    "hour"
+  )}:${get("minute")}:${get("second")} +0700`;
+}
+
 async function createSnapTransaction({
   orderId,
   grossAmount,
   customerDetails = {},
   itemDetails = [],
+  expiresAt,
 }) {
   const { serverKey, snapBaseUrl } = getConfig();
 
   if (!serverKey) {
     throw new Error(
-      "MIDTRANS_SERVER_KEY belum dikonfigurasi di file .env backend"
+      "MIDTRANS_SERVER_KEY belum dikonfigurasi di backend/.env"
     );
   }
 
+  const expiryTimestamp = new Date(expiresAt).getTime();
+  const now = Date.now();
+
+  if (!expiresAt || !Number.isFinite(expiryTimestamp)) {
+    throw new Error("Waktu kedaluwarsa pesanan tidak valid.");
+  }
+
+  if (expiryTimestamp <= now) {
+    throw new Error("Waktu pembayaran pesanan sudah habis.");
+  }
+
+  // Hitung sisa waktu berdasarkan deadline pesanan.
+  const remainingMinutes = Math.max(
+    1,
+    Math.ceil((expiryTimestamp - now) / 60000)
+  );
+
   const grossAmountNum = Math.round(Number(grossAmount));
 
+  if (!Number.isFinite(grossAmountNum) || grossAmountNum <= 0) {
+    throw new Error("Total pembayaran tidak valid.");
+  }
+
   let mappedItems = (itemDetails || []).map((item) => ({
-    id: String(item.id || item.ticket_type_id || "TKT").slice(0, 50),
-    price: Math.round(Number(item.price || item.unit_price || 0)),
-    quantity: Math.max(1, Number(item.quantity || 1)),
-    name: String(item.name || item.ticket_name || "Tiket CuanTix").slice(0, 50),
+    id: String(
+      item.id || item.ticket_type_id || "TKT"
+    ).slice(0, 50),
+    price: Math.round(
+      Number(item.price || item.unit_price || 0)
+    ),
+    quantity: Math.max(
+      1,
+      Number(item.quantity || 1)
+    ),
+    name: String(
+      item.name || item.ticket_name || "Tiket CuanTix"
+    ).slice(0, 50),
   }));
 
-  const sumItems = mappedItems.reduce((acc, it) => acc + it.price * it.quantity, 0);
+  const sumItems = mappedItems.reduce(
+    (total, item) =>
+      total + item.price * item.quantity,
+    0
+  );
 
-  // Jika item details kosong atau totalnya tidak sama dengan gross_amount, gunakan fallback item tunggal
-  if (mappedItems.length === 0 || sumItems !== grossAmountNum) {
+  if (
+    mappedItems.length === 0 ||
+    sumItems !== grossAmountNum
+  ) {
     mappedItems = [
       {
-        id: "ORDER-" + String(orderId).slice(0, 40),
+        id: `ORDER-${String(orderId).slice(0, 40)}`,
         price: grossAmountNum,
         quantity: 1,
         name: "Total Pembayaran Tiket",
@@ -92,33 +149,52 @@ async function createSnapTransaction({
       order_id: String(orderId),
       gross_amount: grossAmountNum,
     },
+
     item_details: mappedItems,
+
     customer_details: {
-      first_name: customerDetails.name || customerDetails.first_name || "Customer",
-      email: customerDetails.email || "customer@cuantix.com",
+      first_name:
+        customerDetails.name ||
+        customerDetails.first_name ||
+        "Customer",
+      email:
+        customerDetails.email ||
+        "customer@cuantix.com",
       phone: customerDetails.phone || "",
     },
+
     usage_limit: 5,
+
+    expiry: {
+      start_time: formatMidtransStartTime(new Date()),
+      unit: "minutes",
+      duration: remainingMinutes,
+    },
   };
 
-  const response = await fetch(`${snapBaseUrl}/transactions`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Accept: "application/json",
-      Authorization: getAuthHeader(),
-    },
-    body: JSON.stringify(payload),
-  });
+  const response = await fetch(
+    `${snapBaseUrl}/transactions`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Authorization: getAuthHeader(),
+      },
+      body: JSON.stringify(payload),
+    }
+  );
 
   const data = await response.json();
 
   if (!response.ok) {
-    const errorMsg =
-      (data.error_messages && data.error_messages.join(", ")) ||
+    const errorMessage =
+      (data.error_messages &&
+        data.error_messages.join(", ")) ||
       data.message ||
       `Midtrans Snap Error (${response.status})`;
-    throw new Error(errorMsg);
+
+    throw new Error(errorMessage);
   }
 
   return {
@@ -127,23 +203,32 @@ async function createSnapTransaction({
   };
 }
 
-/**
- * Memverifikasi signature key notifikasi webhook Midtrans
- * Format SHA512: order_id + status_code + gross_amount + ServerKey
- */
-function verifySignature({ orderId, statusCode, grossAmount, signatureKey }) {
+function verifySignature({
+  orderId,
+  statusCode,
+  grossAmount,
+  signatureKey,
+}) {
   const { serverKey } = getConfig();
-  if (!serverKey || !signatureKey) return false;
 
-  const raw = `${orderId}${statusCode}${grossAmount}${serverKey}`;
-  const computed = crypto.createHash("sha512").update(raw).digest("hex");
+  if (!serverKey || !signatureKey) {
+    return false;
+  }
 
-  return computed.toLowerCase() === String(signatureKey).toLowerCase();
+  const raw =
+    `${orderId}${statusCode}${grossAmount}${serverKey}`;
+
+  const computed = crypto
+    .createHash("sha512")
+    .update(raw)
+    .digest("hex");
+
+  return (
+    computed.toLowerCase() ===
+    String(signatureKey).toLowerCase()
+  );
 }
 
-/**
- * Mengecek status transaksi langsung ke Midtrans Core API
- */
 async function checkTransactionStatus(orderId) {
   const { serverKey, coreApiBaseUrl } = getConfig();
 
@@ -152,55 +237,72 @@ async function checkTransactionStatus(orderId) {
   }
 
   try {
-    const response = await fetch(`${coreApiBaseUrl}/${encodeURIComponent(orderId)}/status`, {
-      method: "GET",
-      headers: {
-        Accept: "application/json",
-        Authorization: getAuthHeader(),
-      },
-    });
+    const response = await fetch(
+      `${coreApiBaseUrl}/${encodeURIComponent(orderId)}/status`,
+      {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          Authorization: getAuthHeader(),
+        },
+      }
+    );
 
     if (response.status === 404) {
       return null;
     }
 
     if (!response.ok) {
-      const errData = await response.json().catch(() => ({}));
-      throw new Error(errData.status_message || `HTTP ${response.status}`);
+      const errorData = await response
+        .json()
+        .catch(() => ({}));
+
+      throw new Error(
+        errorData.status_message ||
+          `HTTP ${response.status}`
+      );
     }
 
     return await response.json();
   } catch (error) {
-    console.error("Gagal memeriksa status Midtrans:", error.message);
+    console.error(
+      "Gagal memeriksa status Midtrans:",
+      error.message
+    );
+
     return null;
   }
 }
 
-/**
- * Memetakan transaction_status Midtrans ke status order CuanTix
- * Sesuai check constraint orders_status_check ('pending', 'paid', 'cancelled', 'expired')
- */
-function mapMidtransStatus(transactionStatus, fraudStatus) {
-  const s = String(transactionStatus || "").toLowerCase();
-  const f = String(fraudStatus || "").toLowerCase();
+function mapMidtransStatus(
+  transactionStatus,
+  fraudStatus
+) {
+  const status = String(
+    transactionStatus || ""
+  ).toLowerCase();
 
-  if (s === "capture") {
-    return f === "challenge" ? "pending" : "paid";
+  const fraud = String(
+    fraudStatus || ""
+  ).toLowerCase();
+
+  if (status === "capture") {
+    return fraud === "challenge" ? "pending" : "paid";
   }
 
-  if (s === "settlement") {
+  if (status === "settlement") {
     return "paid";
   }
 
-  if (s === "pending") {
+  if (status === "pending") {
     return "pending";
   }
 
-  if (s === "deny" || s === "cancel") {
+  if (status === "deny" || status === "cancel") {
     return "cancelled";
   }
 
-  if (s === "expire") {
+  if (status === "expire") {
     return "expired";
   }
 
