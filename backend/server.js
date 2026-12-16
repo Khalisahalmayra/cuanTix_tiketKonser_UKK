@@ -25,11 +25,13 @@ if (!process.env.SESSION_SECRET) {
 
 app.use(
   cors({
-    origin: "http://localhost:3000",
+    origin: [
+      "http://localhost:3000",
+      "http://localhost:8081",
+    ],
     credentials: true,
   })
 );
-
 app.use(express.json());
 
 app.use(

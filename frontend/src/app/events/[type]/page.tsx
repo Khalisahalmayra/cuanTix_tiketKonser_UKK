@@ -6,7 +6,6 @@ import Link from "next/link";
 import { useParams, useSearchParams, useRouter } from "next/navigation";
 
 import NavbarHome from "@/components/navbar/HomeNavbar";
-import AuthGuard from "@/components/auth/AuthGuard";
 import EventCard from "@/components/cards/EventCard";
 import CategoryList from "@/components/category/CategoryList";
 import { fetchEvents, type Event } from "@/data/events";
@@ -70,61 +69,59 @@ export default function EventListPage() {
   }
 
   return (
-    <AuthGuard>
-      <main className="min-h-screen bg-white">
-        <NavbarHome />
+    <main className="min-h-screen bg-white">
+      <NavbarHome />
 
-        <section className="w-full px-5 pb-16 pt-10 sm:px-8 lg:px-16">
-          <Link
-            href="/home"
-            className="mb-6 inline-flex items-center gap-2 text-sm font-medium text-gray-500 transition hover:text-purple-600"
-          >
-            ← Kembali ke Home
-          </Link>
+      <section className="w-full px-5 pb-16 pt-10 sm:px-8 lg:px-16">
+        <Link
+          href="/home"
+          className="mb-6 inline-flex items-center gap-2 text-sm font-medium text-gray-500 transition hover:text-purple-600"
+        >
+          ← Kembali ke Home
+        </Link>
 
-          <div className="mb-6">
-            <h1 className="text-2xl font-extrabold text-gray-900 sm:text-3xl">
-              {pageTitle}
-            </h1>
+        <div className="mb-6">
+          <h1 className="text-2xl font-extrabold text-gray-900 sm:text-3xl">
+            {pageTitle}
+          </h1>
 
-            <p className="mt-2 text-sm text-gray-500">
-              {activeCategory === "Semua"
-                ? "Temukan berbagai event konser pilihan untukmu."
-                : `Menampilkan event kategori ${activeCategory}.`}
-            </p>
-          </div>
-
-          {/* Filter kategori seperti di homepage */}
-          <div className="mb-8">
-            <CategoryList
-              activeCategory={activeCategory}
-              onCategoryChange={handleCategoryChange}
-            />
-          </div>
-
-          <p className="mb-4 text-xs text-gray-400">
-            {sortedEvents.length} event ditemukan
+          <p className="mt-2 text-sm text-gray-500">
+            {activeCategory === "Semua"
+              ? "Temukan berbagai event konser pilihan untukmu."
+              : `Menampilkan event kategori ${activeCategory}.`}
           </p>
+        </div>
 
-          {loading ? (
-            <p className="text-sm text-gray-500">
-              Memuat event...
-            </p>
-          ) : error ? (
-            <p className="text-sm text-red-500">{error}</p>
-          ) : sortedEvents.length === 0 ? (
-            <p className="text-sm text-gray-500">
-              Belum ada event untuk kategori ini.
-            </p>
-          ) : (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-5 lg:grid-cols-4">
-              {sortedEvents.map((event) => (
-                <EventCard key={event.id} event={event} />
-              ))}
-            </div>
-          )}
-        </section>
-      </main>
-    </AuthGuard>
+        {/* Filter kategori */}
+        <div className="mb-8">
+          <CategoryList
+            activeCategory={activeCategory}
+            onCategoryChange={handleCategoryChange}
+          />
+        </div>
+
+        <p className="mb-4 text-xs text-gray-400">
+          {sortedEvents.length} event ditemukan
+        </p>
+
+        {loading ? (
+          <p className="text-sm text-gray-500">
+            Memuat event...
+          </p>
+        ) : error ? (
+          <p className="text-sm text-red-500">{error}</p>
+        ) : sortedEvents.length === 0 ? (
+          <p className="text-sm text-gray-500">
+            Belum ada event untuk kategori ini.
+          </p>
+        ) : (
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-5 lg:grid-cols-4">
+            {sortedEvents.map((event) => (
+              <EventCard key={event.id} event={event} />
+            ))}
+          </div>
+        )}
+      </section>
+    </main>
   );
 }
