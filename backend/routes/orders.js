@@ -1,4 +1,5 @@
 const express = require("express");
+const crypto = require("crypto");
 const supabase = require("../config/database");
 const { verifyToken } = require("../middleware/auth");
 const midtrans = require("../services/midtrans");
@@ -17,7 +18,14 @@ const PAYMENT_DURATION_MINUTES = 15;
 const makeCode = () =>
   "CTX-" +
   Date.now().toString(36).toUpperCase() +
-  Math.random().toString(36).slice(2, 6).toUpperCase();
+  crypto.randomBytes(2).toString("hex").toUpperCase();
+
+const generateTicketCode = () =>
+  "TKT-" + crypto.randomBytes(6).toString("hex").toUpperCase();
+
+// Lock in-process per order.id untuk mencegah concurrent fulfillOrder pada 1 instance Node.js.
+// Catatan arsitektur: untuk multi-instance/horizontal scaling diperlukan RPC/constraint DB.
+const fulfillOrderLocks = new Map();
 
 // ======================================================
 // HELPER
@@ -107,50 +115,123 @@ function isValidPaymentAmount(midtransStatus, order) {
   );
 }
 
-// ======================================================
-// FULFILL ORDER
-// ======================================================
+async function checkOrderTicketsReady(orderId, preloadedItems = null) {
+  let items = preloadedItems;
+  if (!Array.isArray(items)) {
+    const { data, error } = await supabase
+      .from("order_items")
+      .select("id, quantity")
+      .eq("order_id", orderId);
 
-async function fulfillOrder(order, paymentType = "midtrans") {
-  if (!order) return null;
+    if (error) throw error;
+    items = data || [];
+  }
 
-  // Jangan mengubah order yang sudah dibayar berulang kali.
-  if (order.status !== "paid") {
-    const { error: updateError } = await supabase
-      .from("orders")
-      .update({
-        status: "paid",
-        paid_at: new Date().toISOString(),
-        payment_type: paymentType,
-      })
-      .eq("id", order.id);
+  const itemIds = items.map((item) => item.id).filter(Boolean);
+  if (itemIds.length === 0) {
+    return { ready: false, ticketCount: 0, expectedCount: 0 };
+  }
 
-    if (updateError) {
-      console.warn("[Order Update Warning]:", updateError.message);
+  const { data: ticketRows, error: ticketError } = await supabase
+    .from("tickets")
+    .select("id, order_item_id")
+    .in("order_item_id", itemIds);
 
-      const { error: fallbackError } = await supabase
-        .from("orders")
-        .update({ status: "paid" })
-        .eq("id", order.id);
+  if (ticketError) throw ticketError;
 
-      if (fallbackError) {
-        console.error("[Order Update Error]:", fallbackError.message);
-        throw fallbackError;
-      }
+  const countByItem = new Map();
+  for (const t of ticketRows || []) {
+    countByItem.set(t.order_item_id, (countByItem.get(t.order_item_id) || 0) + 1);
+  }
+
+  let expectedCount = 0;
+  let allComplete = true;
+  for (const item of items) {
+    const qty = Number(item.quantity) || 0;
+    expectedCount += qty;
+    if ((countByItem.get(item.id) || 0) < qty) {
+      allComplete = false;
     }
   }
 
-  await createOrderNotification({
-    userId: order.user_id,
-    type: "pembayaran",
-    title: "Pembayaran Berhasil",
-    message: `Pembayaran pesanan ${order.order_code} berhasil dikonfirmasi.`,
+  return {
+    ready: allComplete && expectedCount > 0,
+    ticketCount: (ticketRows || []).length,
+    expectedCount,
+  };
+}
+
+// ======================================================
+// FULFILL ORDER (IDEMPOTENT + LOCK PER ORDER)
+// ======================================================
+
+async function fulfillOrder(order) {
+  if (!order || !order.id) return null;
+
+  const lockKey = String(order.id);
+  const existingTask = fulfillOrderLocks.get(lockKey);
+  if (existingTask) {
+    return existingTask;
+  }
+
+  const task = executeFulfillOrder(order).finally(() => {
+    if (fulfillOrderLocks.get(lockKey) === task) {
+      fulfillOrderLocks.delete(lockKey);
+    }
   });
+
+  fulfillOrderLocks.set(lockKey, task);
+  return task;
+}
+
+async function executeFulfillOrder(order) {
+  if (!order || !order.id) return null;
+
+  const { data: latestOrder, error: fetchOrderError } = await supabase
+    .from("orders")
+    .select("id, order_code, user_id, total_amount, status")
+    .eq("id", order.id)
+    .maybeSingle();
+
+  if (fetchOrderError) {
+    console.error("[Fulfill Order Fetch Error]:", fetchOrderError.message);
+    throw fetchOrderError;
+  }
+
+  const currentOrder = latestOrder || order;
+
+  // Transisi status atomik di PostgreSQL: hanya 1 eksekusi yang menang dari non-paid -> paid.
+  let transitionedToPaid = false;
+  if (currentOrder.status !== "paid") {
+    const { data: claimedOrder, error: updateError } = await supabase
+      .from("orders")
+      .update({ status: "paid" })
+      .eq("id", currentOrder.id)
+      .neq("status", "paid")
+      .select("id, status")
+      .maybeSingle();
+
+    if (updateError) {
+      console.error("[Order Update Error]:", updateError.message);
+      throw updateError;
+    }
+
+    transitionedToPaid = Boolean(claimedOrder);
+  }
+
+  if (transitionedToPaid) {
+    await createOrderNotification({
+      userId: currentOrder.user_id,
+      type: "pembayaran",
+      title: "Pembayaran Berhasil",
+      message: `Pembayaran pesanan ${currentOrder.order_code} berhasil dikonfirmasi.`,
+    });
+  }
 
   const { data: items, error: itemsError } = await supabase
     .from("order_items")
     .select("id, ticket_type_id, quantity, unit_price")
-    .eq("order_id", order.id);
+    .eq("order_id", currentOrder.id);
 
   if (itemsError) {
     console.error("[Order Items Error]:", itemsError.message);
@@ -158,15 +239,21 @@ async function fulfillOrder(order, paymentType = "midtrans") {
   }
 
   if (!items || items.length === 0) {
-    console.warn(`[Fulfill Order] Tidak ada order_items untuk ${order.order_code}`);
-    return order;
+    console.warn(`[Fulfill Order] Tidak ada order_items untuk ${currentOrder.order_code}`);
+    return currentOrder;
+  }
+
+  // Fast-path: jika order sudah paid dan seluruh tiket sudah lengkap, jangan proses ulang.
+  const ticketState = await checkOrderTicketsReady(currentOrder.id, items);
+  if (ticketState.ready && !transitionedToPaid) {
+    return currentOrder;
   }
 
   // Konversi reservasi kursi held -> booked sebelum menerbitkan e-tiket
   const { data: orderReservations, error: resvFetchError } = await supabase
     .from("seat_reservations")
     .select("id, order_item_id, zone_id, section, seat_code, status")
-    .eq("order_id", order.id)
+    .eq("order_id", currentOrder.id)
     .order("id", { ascending: true });
 
   if (resvFetchError) {
@@ -208,7 +295,7 @@ async function fulfillOrder(order, paymentType = "midtrans") {
         if (reclaimError) {
           if (isUniqueSeatConstraintError(reclaimError)) {
             console.warn(
-              `[Fulfill Order] Kursi ${r.section} ${r.seat_code} untuk ${order.order_code} sudah dipesan order lain.`
+              `[Fulfill Order] Kursi ${r.section} ${r.seat_code} untuk ${currentOrder.order_code} sudah dipesan order lain.`
             );
           } else {
             console.warn("[Reclaim Seat Warning]:", reclaimError.message);
@@ -224,11 +311,11 @@ async function fulfillOrder(order, paymentType = "midtrans") {
     order.customer_name ||
     order.users?.name;
 
-  if (!defaultHolderName && order.user_id) {
+  if (!defaultHolderName && currentOrder.user_id) {
     const { data: user } = await supabase
       .from("users")
       .select("name")
-      .eq("id", order.user_id)
+      .eq("id", currentOrder.user_id)
       .maybeSingle();
 
     defaultHolderName = user?.name;
@@ -237,6 +324,8 @@ async function fulfillOrder(order, paymentType = "midtrans") {
   if (!defaultHolderName) {
     defaultHolderName = "Pemegang Tiket";
   }
+
+  let newlyIssuedCount = 0;
 
   for (const item of items) {
     const { data: typeInfo } = await supabase
@@ -288,10 +377,7 @@ async function fulfillOrder(order, paymentType = "midtrans") {
       const ticketsToCreate = [];
 
       for (let i = 0; i < neededCount; i++) {
-        const ticketCode =
-          "TKT-" +
-          Date.now().toString(36).toUpperCase() +
-          Math.random().toString(36).slice(2, 6).toUpperCase();
+        const ticketCode = generateTicketCode();
         const assignedSeat = availableItemSeats[i] || null;
 
         ticketsToCreate.push({
@@ -314,6 +400,8 @@ async function fulfillOrder(order, paymentType = "midtrans") {
         throw insertTicketError;
       }
 
+      newlyIssuedCount += ticketsToCreate.length;
+
       const { data: ticketType, error: typeError } = await supabase
         .from("ticket_types")
         .select("id, sold")
@@ -326,7 +414,7 @@ async function fulfillOrder(order, paymentType = "midtrans") {
         const { error: soldError } = await supabase
           .from("ticket_types")
           .update({
-            sold: Number(ticketType.sold || 0) + neededCount,
+            sold: Number(ticketType.sold || 0) + ticketsToCreate.length,
           })
           .eq("id", item.ticket_type_id);
 
@@ -337,14 +425,16 @@ async function fulfillOrder(order, paymentType = "midtrans") {
     }
   }
 
-  await createOrderNotification({
-    userId: order.user_id,
-    type: "tiket",
-    title: "E-Tiket Sudah Terbit",
-    message: `E-tiket untuk pesanan ${order.order_code} sudah tersedia. Silakan cek tiketmu.`,
-  });
+  if (newlyIssuedCount > 0 || transitionedToPaid) {
+    await createOrderNotification({
+      userId: currentOrder.user_id,
+      type: "tiket",
+      title: "E-Tiket Sudah Terbit",
+      message: `E-tiket untuk pesanan ${currentOrder.order_code} sudah tersedia. Silakan cek tiketmu.`,
+    });
+  }
 
-  return order;
+  return currentOrder;
 }
 
 // ======================================================
@@ -929,9 +1019,7 @@ router.get("/:code", async (req, res) => {
     const itemIds = (data.order_items || []).map((item) => item.id);
 
     if (itemIds.length > 0) {
-      await fulfillOrder(data);
-
-      const { data: ticketRows, error: ticketError } = await supabase
+      const { data: existingTicketRows, error: ticketError } = await supabase
         .from("tickets")
         .select(
           "id, ticket_code, holder_name, is_used, used_at, order_item_id, gate, section, seat"
@@ -940,6 +1028,32 @@ router.get("/:code", async (req, res) => {
 
       if (ticketError) {
         console.error("[Get Tickets Error]:", ticketError.message);
+      }
+
+      let ticketRows = existingTicketRows || [];
+      const countByItem = new Map();
+      for (const t of ticketRows) {
+        countByItem.set(t.order_item_id, (countByItem.get(t.order_item_id) || 0) + 1);
+      }
+      const hasMissingTickets = (data.order_items || []).some(
+        (item) => (countByItem.get(item.id) || 0) < Number(item.quantity || 0)
+      );
+
+      if (hasMissingTickets) {
+        await fulfillOrder(data);
+
+        const { data: refetchedRows, error: refetchError } = await supabase
+          .from("tickets")
+          .select(
+            "id, ticket_code, holder_name, is_used, used_at, order_item_id, gate, section, seat"
+          )
+          .in("order_item_id", itemIds);
+
+        if (refetchError) {
+          console.error("[Get Tickets Refetch Error]:", refetchError.message);
+        } else {
+          ticketRows = refetchedRows || [];
+        }
       }
 
       tickets = withGate(ticketRows, data.order_items);
@@ -984,9 +1098,27 @@ router.post("/:code/confirm", async (req, res) => {
         });
       }
 
-      const midtransStatus = await midtrans.checkTransactionStatus(
+      const statusCheck = await midtrans.checkTransactionStatusDetailed(
         order.order_code
       );
+      const midtransStatus = statusCheck.data;
+
+      if (!midtransStatus) {
+        if (statusCheck.httpStatus === 403) {
+          return res.status(502).json({
+            message:
+              "Server Midtrans menolak pengecekan status (HTTP 403 Access denied). Periksa MIDTRANS_SERVER_KEY Sandbox dan pastikan webhook notifikasi dapat menjangkau backend.",
+            order_status: order.status,
+          });
+        }
+
+        return res.status(statusCheck.notFound ? 409 : 502).json({
+          message: statusCheck.notFound
+            ? "Pembayaran belum tercatat di Midtrans. Selesaikan pembayaran terlebih dahulu."
+            : "Gagal memeriksa status pembayaran ke Midtrans. Silakan coba lagi.",
+          order_status: order.status,
+        });
+      }
 
       const mappedStatus = midtrans.mapMidtransStatus(
         midtransStatus.transaction_status,
@@ -1007,12 +1139,15 @@ router.post("/:code/confirm", async (req, res) => {
         });
       }
 
-      await fulfillOrder(
-        order,
-        midtransStatus.payment_type || "midtrans"
-      );
-    } else {
       await fulfillOrder(order);
+    } else {
+      const ticketState = await checkOrderTicketsReady(
+        order.id,
+        order.order_items
+      );
+      if (!ticketState.ready) {
+        await fulfillOrder(order);
+      }
     }
 
     const itemIds = (order.order_items || []).map((item) => item.id);
@@ -1066,11 +1201,19 @@ router.get("/:code/status", async (req, res) => {
     });
   }
 
-  if (order.status === "pending" && midtrans.isConfigured()) {
+  let verificationWarning = null;
+
+  if (order.status !== "paid" && midtrans.isConfigured()) {
     try {
-      const midtransStatus = await midtrans.checkTransactionStatus(
+      const statusCheck = await midtrans.checkTransactionStatusDetailed(
         order.order_code
       );
+      const midtransStatus = statusCheck.data;
+
+      if (!midtransStatus && statusCheck.httpStatus === 403) {
+        verificationWarning =
+          "Verifikasi status langsung ke Midtrans Sandbox ditolak (403 Access denied). Pastikan MIDTRANS_SERVER_KEY memiliki izin Core API atau webhook notifikasi Midtrans aktif.";
+      }
 
       if (midtransStatus) {
         const mappedStatus = midtrans.mapMidtransStatus(
@@ -1090,25 +1233,25 @@ router.get("/:code/status", async (req, res) => {
             });
           }
 
-          await fulfillOrder(
-            order,
-            midtransStatus.payment_type || "midtrans"
-          );
+          await fulfillOrder(order);
 
           order.status = "paid";
         } else if (
-          mappedStatus === "cancelled" ||
-          mappedStatus === "expired"
+          (mappedStatus === "cancelled" || mappedStatus === "expired") &&
+          order.status !== mappedStatus
         ) {
-          const { error: statusError } = await supabase
+          const { data: updatedOrder, error: statusError } = await supabase
             .from("orders")
             .update({ status: mappedStatus })
             .eq("id", order.id)
-            .eq("status", "pending");
+            .neq("status", "paid")
+            .neq("status", mappedStatus)
+            .select("id")
+            .maybeSingle();
 
           if (statusError) {
             console.error("[Status Update Error]:", statusError.message);
-          } else {
+          } else if (updatedOrder) {
             await releaseOrderSeatReservations(order.id);
             await createOrderNotification({
               userId: order.user_id,
@@ -1132,8 +1275,14 @@ router.get("/:code/status", async (req, res) => {
     }
   }
 
+  let ticketsReady = false;
   if (order.status === "paid") {
-    await fulfillOrder(order);
+    let ticketState = await checkOrderTicketsReady(order.id);
+    if (!ticketState.ready) {
+      await fulfillOrder(order);
+      ticketState = await checkOrderTicketsReady(order.id);
+    }
+    ticketsReady = ticketState.ready;
   }
 
   return res.json({
@@ -1141,6 +1290,8 @@ router.get("/:code/status", async (req, res) => {
     status: order.status,
     total_amount: order.total_amount,
     expires_at: order.expires_at,
+    tickets_ready: ticketsReady,
+    verification_warning: verificationWarning,
   });
 });
 
@@ -1197,24 +1348,26 @@ router.post("/:code/snap-token", async (req, res) => {
           order.order_code
         );
 
-        const mappedStatus = midtrans.mapMidtransStatus(
-          currentStatus.transaction_status,
-          currentStatus.fraud_status
-        );
-
-        if (
-          mappedStatus === "paid" &&
-          isValidPaymentAmount(currentStatus, order)
-        ) {
-          await fulfillOrder(
-            order,
-            currentStatus.payment_type || "midtrans"
+        if (currentStatus) {
+          const mappedStatus = midtrans.mapMidtransStatus(
+            currentStatus.transaction_status,
+            currentStatus.fraud_status
           );
 
-          return res.status(409).json({
-            message: "Pesanan sudah dibayar.",
-            status: "paid",
-          });
+          if (
+            mappedStatus === "paid" &&
+            isValidPaymentAmount(currentStatus, order)
+          ) {
+            await fulfillOrder(
+              order,
+              currentStatus.payment_type || "midtrans"
+            );
+
+            return res.status(409).json({
+              message: "Pesanan sudah dibayar.",
+              status: "paid",
+            });
+          }
         }
       } catch (error) {
         console.warn(

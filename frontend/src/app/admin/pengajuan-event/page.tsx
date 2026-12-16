@@ -1,9 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
+import { ArrowLeft, Calendar, Eye, FileText } from "lucide-react";
 
-const API_URL = "http://localhost:4000/api/event-submissions";
+import { AdminStatePanel } from "../components/AdminUi";
+import { SUBMISSION_STATUS_CONFIG, formatDateIndonesian } from "../utils";
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
+const API_URL = `${API_BASE}/api/event-submissions`;
 
 type Submission = {
   id: number;
@@ -25,151 +30,196 @@ type Submission = {
   }[];
 };
 
-const statusLabels: Record<string, string> = {
-  pending_review: "Menunggu Review",
-  needs_revision: "Perlu Revisi",
-  approved: "Disetujui",
-  rejected: "Ditolak",
-  draft: "Draft",
-};
-
 export default function PengajuanEventPage() {
   const [data, setData] = useState<Submission[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  useEffect(() => {
-    async function fetchSubmissions() {
-      try {
-        const res = await fetch(API_URL, {
-          credentials: "include",
-        });
+  const requestSubmissions = useCallback(async (): Promise<Submission[]> => {
+    const res = await fetch(API_URL, {
+      credentials: "include",
+    });
 
-        if (!res.ok) {
-          throw new Error("Gagal mengambil data pengajuan");
-        }
-
-        const result = await res.json();
-        setData(result);
-      } catch (err) {
-        setError(
-          err instanceof Error ? err.message : "Terjadi kesalahan"
-        );
-      } finally {
-        setLoading(false);
-      }
+    if (!res.ok) {
+      throw new Error("Gagal mengambil data pengajuan");
     }
 
-    fetchSubmissions();
+    const result = await res.json();
+    return Array.isArray(result) ? result : [];
   }, []);
 
+  const fetchSubmissions = useCallback(async () => {
+    setLoading(true);
+    try {
+      const result = await requestSubmissions();
+      setData(result);
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Terjadi kesalahan");
+    } finally {
+      setLoading(false);
+    }
+  }, [requestSubmissions]);
+
+  useEffect(() => {
+    let active = true;
+    requestSubmissions()
+      .then((result) => {
+        if (!active) return;
+        setData(result);
+        setError("");
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(err instanceof Error ? err.message : "Terjadi kesalahan");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [requestSubmissions]);
+
+  const pendingCount = data.filter(
+    (item) => item.status === "pending_review"
+  ).length;
+
   return (
-    <div className="min-h-screen bg-gray-50 p-6 md:p-10">
-      <div className="mx-auto max-w-7xl">
-        <div className="mb-8">
-          <Link
-            href="/admin"
-            className="mb-4 inline-block text-sm text-purple-600 hover:text-purple-800"
-          >
-            ← Kembali ke Dashboard
-          </Link>
+    <div className="space-y-6">
+      <div>
+        <Link
+          href="/admin/dashboard"
+          className="mb-3 inline-flex items-center gap-1.5 text-sm font-medium text-[#7C3AED] hover:text-[#6D28D9]"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Kembali ke Dashboard
+        </Link>
 
-          <h1 className="text-3xl font-bold text-gray-900">
-            Pengajuan Event
-          </h1>
+        <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
+          Pengajuan Event
+        </h1>
+        <p className="mt-1 text-sm text-slate-500">
+          Kelola dan review pengajuan event dari penyelenggara eksternal.
+        </p>
+      </div>
 
-          <p className="mt-2 text-gray-500">
-            Kelola dan review pengajuan event dari customer.
-          </p>
-        </div>
-
-        <div className="mb-6 rounded-2xl border border-gray-200 bg-white p-5 shadow-sm">
-          <p className="text-sm text-gray-500">Total Pengajuan</p>
-          <p className="mt-1 text-3xl font-bold text-purple-700">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="rounded-2xl border border-purple-100/80 bg-white p-5 shadow-sm">
+          <div className="flex items-center justify-between">
+            <p className="text-sm font-medium text-slate-500">Total Pengajuan</p>
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-purple-50 text-[#7C3AED]">
+              <FileText className="h-4 w-4" />
+            </div>
+          </div>
+          <p className="mt-2 text-3xl font-extrabold text-slate-900">
             {data.length}
           </p>
         </div>
 
+        <div className="rounded-2xl border border-amber-200/70 bg-white p-5 shadow-sm">
+          <div className="flex items-center justify-between">
+            <p className="text-sm font-medium text-slate-500">Menunggu Review</p>
+            <span className="h-2.5 w-2.5 rounded-full bg-amber-500" />
+          </div>
+          <p className="mt-2 text-3xl font-extrabold text-amber-600">
+            {pendingCount}
+          </p>
+        </div>
+      </div>
+
+      <div className="overflow-hidden rounded-2xl border border-purple-100/80 bg-white shadow-sm">
         {loading ? (
-          <div className="rounded-2xl bg-white p-10 text-center text-gray-500">
-            Memuat data pengajuan...
-          </div>
+          <AdminStatePanel mode="loading" message="Memuat data pengajuan..." />
         ) : error ? (
-          <div className="rounded-2xl bg-white p-10 text-center text-red-500">
-            {error}
-          </div>
+          <AdminStatePanel
+            mode="error"
+            title="Gagal memuat pengajuan"
+            message={error}
+            onRetry={() => void fetchSubmissions()}
+          />
         ) : data.length === 0 ? (
-          <div className="rounded-2xl bg-white p-10 text-center text-gray-500">
-            Belum ada pengajuan event.
-          </div>
+          <AdminStatePanel
+            mode="empty"
+            title="Belum ada pengajuan event"
+            message="Pengajuan event dari penyelenggara akan muncul di sini."
+          />
         ) : (
-          <div className="overflow-x-auto rounded-2xl border border-gray-200 bg-white shadow-sm">
-            <table className="w-full text-left">
-              <thead className="bg-gray-50 text-sm text-gray-500">
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[720px] text-left text-sm text-slate-700">
+              <thead className="border-b border-purple-100 bg-[#F8F5FC] text-xs font-semibold uppercase tracking-wider text-slate-500">
                 <tr>
-                  <th className="px-6 py-4">Event</th>
-                  <th className="px-6 py-4">Pengaju</th>
-                  <th className="px-6 py-4">Tanggal Event</th>
-                  <th className="px-6 py-4">Status</th>
-                  <th className="px-6 py-4">Detail</th>
+                  <th className="px-5 py-3.5">Event</th>
+                  <th className="px-5 py-3.5">Pengaju</th>
+                  <th className="px-5 py-3.5">Tanggal Event</th>
+                  <th className="px-5 py-3.5">Status</th>
+                  <th className="px-5 py-3.5 text-right">Detail</th>
                 </tr>
               </thead>
 
-              <tbody className="divide-y divide-gray-100">
-                {data.map((item) => (
-                  <tr key={item.id} className="hover:bg-gray-50">
-                    <td className="px-6 py-5">
-                      <p className="font-semibold text-gray-900">
-                        {item.title}
-                      </p>
-                      <p className="mt-1 text-sm text-gray-500">
-                        {item.city || "-"}
-                      </p>
-                    </td>
+              <tbody className="divide-y divide-slate-100">
+                {data.map((item) => {
+                  const statusCfg =
+                    SUBMISSION_STATUS_CONFIG[item.status] ?? {
+                      label: item.status,
+                      badgeClass:
+                        "bg-slate-50 text-slate-600 border-slate-200/80",
+                      dotClass: "bg-slate-400",
+                    };
 
-                    <td className="px-6 py-5">
-                      <p className="text-sm font-medium text-gray-800">
-                        {item.users?.name || "Tidak diketahui"}
-                      </p>
-                      <p className="text-sm text-gray-500">
-                        {item.users?.email || "-"}
-                      </p>
-                    </td>
+                  return (
+                    <tr
+                      key={item.id}
+                      className="transition-colors hover:bg-purple-50/30"
+                    >
+                      <td className="px-5 py-4">
+                        <p className="font-semibold text-slate-900">
+                          {item.title}
+                        </p>
+                        <p className="mt-0.5 text-xs text-slate-500">
+                          {item.city || "-"}
+                        </p>
+                      </td>
 
-                    <td className="px-6 py-5 text-sm text-gray-600">
-                      {new Date(item.start_at).toLocaleDateString("id-ID", {
-                        day: "numeric",
-                        month: "long",
-                        year: "numeric",
-                      })}
-                    </td>
+                      <td className="px-5 py-4">
+                        <p className="font-medium text-slate-800">
+                          {item.users?.name || "Tidak diketahui"}
+                        </p>
+                        <p className="text-xs text-slate-500">
+                          {item.users?.email || "-"}
+                        </p>
+                      </td>
 
-                    <td className="px-6 py-5">
-                      <span
-                        className={`rounded-full px-3 py-1 text-xs font-medium ${
-                          item.status === "pending_review"
-                            ? "bg-yellow-100 text-yellow-700"
-                            : item.status === "approved"
-                              ? "bg-green-100 text-green-700"
-                              : item.status === "rejected"
-                                ? "bg-red-100 text-red-700"
-                                : "bg-purple-100 text-purple-700"
-                        }`}
-                      >
-                        {statusLabels[item.status] || item.status}
-                      </span>
-                    </td>
+                      <td className="px-5 py-4 text-slate-600">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Calendar className="h-3.5 w-3.5 text-slate-400" />
+                          {formatDateIndonesian(item.start_at)}
+                        </span>
+                      </td>
 
-                    <td className="px-6 py-5">
-                      <Link
-                        href={`/admin/pengajuan-event/${item.id}`}
-                        className="rounded-lg bg-purple-100 px-4 py-2 text-sm font-medium text-purple-700 hover:bg-purple-200"
-                      >
-                        Lihat
-                      </Link>
-                    </td>
-                  </tr>
-                ))}
+                      <td className="px-5 py-4">
+                        <span
+                          className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold ${statusCfg.badgeClass}`}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${statusCfg.dotClass}`}
+                          />
+                          {statusCfg.label}
+                        </span>
+                      </td>
+
+                      <td className="px-5 py-4 text-right">
+                        <Link
+                          href={`/admin/pengajuan-event/${item.id}`}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-purple-200 bg-purple-50 px-3.5 py-1.5 text-xs font-semibold text-[#7C3AED] transition hover:bg-purple-100"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          Lihat
+                        </Link>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

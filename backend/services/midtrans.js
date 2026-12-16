@@ -229,11 +229,17 @@ function verifySignature({
   );
 }
 
-async function checkTransactionStatus(orderId) {
+async function checkTransactionStatusDetailed(orderId) {
   const { serverKey, coreApiBaseUrl } = getConfig();
 
   if (!serverKey) {
-    return null;
+    return {
+      ok: false,
+      httpStatus: 503,
+      notFound: false,
+      errorMessage: "MIDTRANS_SERVER_KEY belum dikonfigurasi.",
+      data: null,
+    };
   }
 
   try {
@@ -249,29 +255,60 @@ async function checkTransactionStatus(orderId) {
     );
 
     if (response.status === 404) {
-      return null;
+      return {
+        ok: false,
+        httpStatus: 404,
+        notFound: true,
+        errorMessage: "Transaksi belum tercatat di Midtrans.",
+        data: null,
+      };
     }
 
     if (!response.ok) {
-      const errorData = await response
-        .json()
-        .catch(() => ({}));
-
-      throw new Error(
+      const errorData = await response.json().catch(() => ({}));
+      const msg =
         errorData.status_message ||
-          `HTTP ${response.status}`
-      );
+        errorData.error ||
+        `HTTP ${response.status}`;
+
+      console.error("Gagal memeriksa status Midtrans:", msg);
+
+      return {
+        ok: false,
+        httpStatus: response.status,
+        notFound: false,
+        errorMessage: msg,
+        data: null,
+      };
     }
 
-    return await response.json();
+    const data = await response.json();
+    return {
+      ok: true,
+      httpStatus: response.status,
+      notFound: false,
+      errorMessage: null,
+      data,
+    };
   } catch (error) {
     console.error(
       "Gagal memeriksa status Midtrans:",
       error.message
     );
 
-    return null;
+    return {
+      ok: false,
+      httpStatus: 502,
+      notFound: false,
+      errorMessage: error.message,
+      data: null,
+    };
   }
+}
+
+async function checkTransactionStatus(orderId) {
+  const result = await checkTransactionStatusDetailed(orderId);
+  return result.data;
 }
 
 function mapMidtransStatus(
@@ -315,5 +352,6 @@ module.exports = {
   createSnapTransaction,
   verifySignature,
   checkTransactionStatus,
+  checkTransactionStatusDetailed,
   mapMidtransStatus,
 };

@@ -1,6 +1,14 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import { Plus, ShieldCheck } from "lucide-react";
+
+import {
+  AdminBannerState,
+  AdminConfirmModal,
+  AdminStatePanel,
+  AdminToastBanner,
+} from "../components/AdminUi";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
 
@@ -52,6 +60,7 @@ export default function AdminPetugasPage() {
   const [events, setEvents] = useState<EventOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [banner, setBanner] = useState<AdminBannerState | null>(null);
 
   // null = modal tertutup, "new" = tambah, objek = edit
   const [editing, setEditing] = useState<Petugas | "new" | null>(null);
@@ -59,32 +68,62 @@ export default function AdminPetugasPage() {
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState("");
 
+  // konfirmasi hapus
+  const [deleteTarget, setDeleteTarget] = useState<Petugas | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
   const isNew = editing === "new";
 
+  const fetchPetugasAndEvents = useCallback(async () => {
+    const [pRes, eRes] = await Promise.all([
+      fetch(`${API_URL}/api/admin/petugas`, { credentials: "include" }),
+      fetch(`${API_URL}/api/admin/events`, { credentials: "include" }),
+    ]);
+    const pData = await pRes.json();
+    if (!pRes.ok) throw new Error(pData.message || "Gagal memuat petugas");
+
+    const eData = await eRes.json();
+    return {
+      petugasList: Array.isArray(pData) ? (pData as Petugas[]) : [],
+      eventList:
+        eRes.ok && Array.isArray(eData) ? (eData as EventOption[]) : null,
+    };
+  }, []);
+
   const load = useCallback(async () => {
+    setLoading(true);
     try {
-      const [pRes, eRes] = await Promise.all([
-        fetch(`${API_URL}/api/admin/petugas`, { credentials: "include" }),
-        fetch(`${API_URL}/api/admin/events`, { credentials: "include" }),
-      ]);
-      const pData = await pRes.json();
-      if (!pRes.ok) throw new Error(pData.message || "Gagal memuat petugas");
-      setPetugas(pData);
-
-      const eData = await eRes.json();
-      if (eRes.ok && Array.isArray(eData)) setEvents(eData);
-
+      const { petugasList, eventList } = await fetchPetugasAndEvents();
+      setPetugas(petugasList);
+      if (eventList) setEvents(eventList);
       setError("");
     } catch (e) {
       setError(e instanceof Error ? e.message : "Gagal memuat petugas");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [fetchPetugasAndEvents]);
 
   useEffect(() => {
-    load();
-  }, [load]);
+    let active = true;
+    fetchPetugasAndEvents()
+      .then(({ petugasList, eventList }) => {
+        if (!active) return;
+        setPetugas(petugasList);
+        if (eventList) setEvents(eventList);
+        setError("");
+      })
+      .catch((e) => {
+        if (!active) return;
+        setError(e instanceof Error ? e.message : "Gagal memuat petugas");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [fetchPetugasAndEvents]);
 
   const openNew = () => {
     setEditing("new");
@@ -146,6 +185,7 @@ export default function AdminPetugasPage() {
 
     setSaving(true);
     setFormError("");
+    setBanner(null);
 
     try {
       const url = isNew
@@ -162,6 +202,12 @@ export default function AdminPetugasPage() {
       if (!res.ok) throw new Error(data.message || "Gagal menyimpan data petugas");
 
       setEditing(null);
+      setBanner({
+        type: "success",
+        message: isNew
+          ? `Petugas "${form.name.trim()}" berhasil ditambahkan.`
+          : `Data petugas "${form.name.trim()}" berhasil diperbarui.`,
+      });
       await load();
     } catch (err) {
       setFormError(
@@ -172,42 +218,50 @@ export default function AdminPetugasPage() {
     }
   };
 
-  const handleDelete = async (p: Petugas) => {
-    if (
-      !confirm(
-        `Hapus petugas "${p.name}"? Akunnya tidak bisa login lagi dan tindakan ini tidak bisa dibatalkan.`
-      )
-    ) {
-      return;
-    }
-
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setBanner(null);
     try {
-      const res = await fetch(`${API_URL}/api/admin/petugas/${p.id}`, {
+      const res = await fetch(`${API_URL}/api/admin/petugas/${deleteTarget.id}`, {
         method: "DELETE",
         credentials: "include",
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        alert(data.message || "Gagal menghapus petugas");
+        setBanner({
+          type: "error",
+          message: data.message || "Gagal menghapus petugas.",
+        });
         return;
       }
-      load();
+      setBanner({
+        type: "success",
+        message: `Petugas "${deleteTarget.name}" berhasil dihapus.`,
+      });
+      setDeleteTarget(null);
+      await load();
     } catch {
-      alert("Gagal menghapus petugas");
+      setBanner({
+        type: "error",
+        message: "Gagal menghapus petugas.",
+      });
+    } finally {
+      setDeleting(false);
     }
   };
 
   const inputClass =
-    "mt-1 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm text-gray-900 outline-none focus:border-[#7C3AED]";
+    "mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-[#7C3AED] focus:ring-2 focus:ring-purple-100";
 
   return (
-    <div>
-      <div className="flex items-start justify-between gap-4">
+    <div className="space-y-6">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
         <div>
-          <h2 className="text-2xl font-extrabold text-gray-900">
+          <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
             Kelola Petugas
-          </h2>
-          <p className="mt-1 text-sm text-gray-500">
+          </h1>
+          <p className="mt-1 text-sm text-slate-500">
             Atur akun, gate, event yang dijaga, dan jam shift petugas scan.
             Petugas hanya bisa login dan scan pada jam shift (WIB).
           </p>
@@ -215,105 +269,141 @@ export default function AdminPetugasPage() {
         <button
           type="button"
           onClick={openNew}
-          className="shrink-0 rounded-[10px] px-4 py-2 text-sm font-bold text-white"
+          className="inline-flex shrink-0 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-bold text-white shadow-sm transition hover:opacity-95"
           style={{
             backgroundImage: "linear-gradient(90deg, #7C3AED 0%, #E91E8C 100%)",
           }}
         >
-          + Tambah Petugas
+          <Plus className="h-4 w-4" />
+          Tambah Petugas
         </button>
       </div>
 
-      <div className="mt-6 overflow-x-auto rounded-xl bg-white shadow-sm">
+      <AdminToastBanner banner={banner} onDismiss={() => setBanner(null)} />
+
+      <div className="overflow-hidden rounded-2xl border border-purple-100/80 bg-white shadow-sm">
         {loading ? (
-          <p className="p-5 text-sm text-gray-500">Memuat...</p>
+          <AdminStatePanel mode="loading" message="Memuat data petugas..." />
         ) : error ? (
-          <p className="p-5 text-sm text-red-500">{error}</p>
+          <AdminStatePanel
+            mode="error"
+            title="Gagal memuat petugas"
+            message={error}
+            onRetry={() => void load()}
+          />
         ) : petugas.length === 0 ? (
-          <p className="p-5 text-sm text-gray-500">Belum ada akun petugas.</p>
+          <AdminStatePanel
+            mode="empty"
+            title="Belum ada akun petugas"
+            message="Tambahkan petugas scan untuk mulai menugaskan gate dan shift event."
+          />
         ) : (
-          <table className="w-full text-left text-sm text-gray-700">
-            <thead className="bg-gray-50 text-xs uppercase text-gray-500">
-              <tr>
-                <th className="px-4 py-3">Petugas</th>
-                <th className="px-4 py-3">Gate</th>
-                <th className="px-4 py-3">Event</th>
-                <th className="px-4 py-3">Shift</th>
-                <th className="px-4 py-3">Aksi</th>
-              </tr>
-            </thead>
-            <tbody>
-              {petugas.map((p) => (
-                <tr key={p.id} className="border-t border-gray-100">
-                  <td className="px-4 py-3">
-                    <p className="font-semibold text-gray-900">{p.name}</p>
-                    <p className="text-xs text-gray-500">{p.email}</p>
-                  </td>
-                  <td className="px-4 py-3">
-                    {p.gate || (
-                      <span className="text-amber-600">Belum diatur</span>
-                    )}
-                  </td>
-                  <td className="px-4 py-3">
-                    {p.event_title || (
-                      <span className="text-amber-600">Belum diatur</span>
-                    )}
-                  </td>
-                  <td className="px-4 py-3">
-                    {p.shift_start && p.shift_end ? (
-                      <>
-                        <span className="font-semibold">
-                          {p.shift_name || "Shift"}
-                        </span>
-                        <span className="block text-xs text-gray-500">
-                          {p.shift_start}–{p.shift_end} WIB
-                        </span>
-                      </>
-                    ) : (
-                      <span className="text-amber-600">Belum diatur</span>
-                    )}
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => openEdit(p)}
-                        className="rounded-lg bg-purple-50 px-3 py-1 text-xs font-semibold text-[#7C3AED] hover:bg-purple-100"
-                      >
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(p)}
-                        className="rounded-lg bg-red-50 px-3 py-1 text-xs font-semibold text-red-600 hover:bg-red-100"
-                      >
-                        Hapus
-                      </button>
-                    </div>
-                  </td>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[700px] text-left text-sm text-slate-700">
+              <thead className="border-b border-purple-100 bg-[#F8F5FC] text-xs font-semibold uppercase tracking-wider text-slate-500">
+                <tr>
+                  <th className="px-5 py-3.5">Petugas</th>
+                  <th className="px-5 py-3.5">Gate</th>
+                  <th className="px-5 py-3.5">Event</th>
+                  <th className="px-5 py-3.5">Shift</th>
+                  <th className="px-5 py-3.5 text-right">Aksi</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {petugas.map((p) => (
+                  <tr
+                    key={p.id}
+                    className="transition-colors hover:bg-purple-50/30"
+                  >
+                    <td className="px-5 py-4">
+                      <div className="flex items-center gap-2.5">
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-purple-50 text-[#7C3AED]">
+                          <ShieldCheck className="h-4 w-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="font-semibold text-slate-900">
+                            {p.name}
+                          </p>
+                          <p className="text-xs text-slate-500">{p.email}</p>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-5 py-4">
+                      {p.gate ? (
+                        <span className="inline-flex rounded-full border border-purple-100 bg-[#F8F5FC] px-2.5 py-0.5 text-xs font-medium text-[#7C3AED]">
+                          {p.gate}
+                        </span>
+                      ) : (
+                        <span className="text-xs font-medium text-amber-600">
+                          Belum diatur
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-5 py-4">
+                      {p.event_title || (
+                        <span className="text-xs font-medium text-amber-600">
+                          Belum diatur
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-5 py-4">
+                      {p.shift_start && p.shift_end ? (
+                        <>
+                          <span className="font-semibold text-slate-800">
+                            {p.shift_name || "Shift"}
+                          </span>
+                          <span className="block text-xs text-slate-500">
+                            {p.shift_start}–{p.shift_end} WIB
+                          </span>
+                        </>
+                      ) : (
+                        <span className="text-xs font-medium text-amber-600">
+                          Belum diatur
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-5 py-4">
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openEdit(p)}
+                          className="rounded-lg border border-purple-200 bg-purple-50 px-3 py-1.5 text-xs font-semibold text-[#7C3AED] transition hover:bg-purple-100"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTarget(p)}
+                          className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-600 transition hover:bg-rose-100"
+                        >
+                          Hapus
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
 
       {editing && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
           onClick={closeModal}
         >
           <form
             onSubmit={handleSubmit}
             onClick={(ev) => ev.stopPropagation()}
-            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl bg-white p-6 shadow-xl"
+            className="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-purple-100 bg-white p-6 shadow-xl"
           >
-            <h3 className="text-lg font-extrabold text-gray-900">
+            <h3 className="text-lg font-extrabold text-slate-900">
               {isNew ? "Tambah Petugas" : "Edit Petugas"}
             </h3>
 
             <div className="mt-5 space-y-4">
-              <label className="block text-sm font-semibold text-gray-700">
+              <label className="block text-sm font-semibold text-slate-700">
                 Nama
                 <input
                   value={form.name}
@@ -322,7 +412,7 @@ export default function AdminPetugasPage() {
                 />
               </label>
 
-              <label className="block text-sm font-semibold text-gray-700">
+              <label className="block text-sm font-semibold text-slate-700">
                 Email
                 <input
                   type="email"
@@ -334,7 +424,7 @@ export default function AdminPetugasPage() {
                 />
               </label>
 
-              <label className="block text-sm font-semibold text-gray-700">
+              <label className="block text-sm font-semibold text-slate-700">
                 No. telepon (opsional)
                 <input
                   value={form.phone}
@@ -345,7 +435,7 @@ export default function AdminPetugasPage() {
                 />
               </label>
 
-              <label className="block text-sm font-semibold text-gray-700">
+              <label className="block text-sm font-semibold text-slate-700">
                 {isNew ? "Password" : "Password baru"}
                 <input
                   type="password"
@@ -361,9 +451,9 @@ export default function AdminPetugasPage() {
                 />
               </label>
 
-              <hr className="border-gray-100" />
+              <hr className="border-slate-100" />
 
-              <label className="block text-sm font-semibold text-gray-700">
+              <label className="block text-sm font-semibold text-slate-700">
                 Gate
                 <input
                   value={form.gate}
@@ -374,7 +464,7 @@ export default function AdminPetugasPage() {
                 />
               </label>
 
-              <label className="block text-sm font-semibold text-gray-700">
+              <label className="block text-sm font-semibold text-slate-700">
                 Event yang dijaga
                 <select
                   value={form.event_id}
@@ -393,7 +483,7 @@ export default function AdminPetugasPage() {
                 </select>
               </label>
 
-              <label className="block text-sm font-semibold text-gray-700">
+              <label className="block text-sm font-semibold text-slate-700">
                 Nama shift
                 <input
                   value={form.shift_name}
@@ -407,7 +497,7 @@ export default function AdminPetugasPage() {
               </label>
 
               <div className="grid grid-cols-2 gap-3">
-                <label className="block text-sm font-semibold text-gray-700">
+                <label className="block text-sm font-semibold text-slate-700">
                   Jam mulai
                   <input
                     type="time"
@@ -418,7 +508,7 @@ export default function AdminPetugasPage() {
                     className={inputClass}
                   />
                 </label>
-                <label className="block text-sm font-semibold text-gray-700">
+                <label className="block text-sm font-semibold text-slate-700">
                   Jam selesai
                   <input
                     type="time"
@@ -430,14 +520,14 @@ export default function AdminPetugasPage() {
                   />
                 </label>
               </div>
-              <p className="-mt-2 text-xs text-gray-500">
+              <p className="-mt-2 text-xs text-slate-500">
                 Waktu dalam WIB. Shift lewat tengah malam didukung (mis.
                 22:00–06:00).
               </p>
             </div>
 
             {formError && (
-              <p className="mt-4 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">
+              <p className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
                 {formError}
               </p>
             )}
@@ -447,14 +537,14 @@ export default function AdminPetugasPage() {
                 type="button"
                 onClick={closeModal}
                 disabled={saving}
-                className="rounded-[10px] border border-gray-300 px-4 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                className="rounded-xl border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
               >
                 Batal
               </button>
               <button
                 type="submit"
                 disabled={saving}
-                className="rounded-[10px] px-4 py-2 text-sm font-bold text-white disabled:opacity-60"
+                className="rounded-xl px-4 py-2 text-sm font-bold text-white disabled:opacity-60"
                 style={{
                   backgroundImage:
                     "linear-gradient(90deg, #7C3AED 0%, #E91E8C 100%)",
@@ -466,6 +556,23 @@ export default function AdminPetugasPage() {
           </form>
         </div>
       )}
+
+      <AdminConfirmModal
+        open={Boolean(deleteTarget)}
+        title="Hapus Akun Petugas?"
+        description={
+          deleteTarget
+            ? `Hapus petugas "${deleteTarget.name}"? Akunnya tidak bisa login lagi dan tindakan ini tidak dapat dibatalkan.`
+            : ""
+        }
+        confirmLabel="Ya, Hapus Petugas"
+        tone="danger"
+        loading={deleting}
+        onConfirm={() => void handleConfirmDelete()}
+        onCancel={() => {
+          if (!deleting) setDeleteTarget(null);
+        }}
+      />
     </div>
   );
 }

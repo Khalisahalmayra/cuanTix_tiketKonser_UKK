@@ -3,9 +3,10 @@
 import { useState, useEffect, useCallback } from "react";
 import { AdminEvent, Submission, DashboardStats, AdminUser } from "../types";
 
-const EVENTS_API = "http://localhost:4000/api/admin/events";
-const SUBMISSIONS_API = "http://localhost:4000/api/event-submissions";
-const AUTH_API = "http://localhost:4000/api/auth/me";
+const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
+const EVENTS_API = `${API_BASE}/api/admin/events`;
+const SUBMISSIONS_API = `${API_BASE}/api/event-submissions`;
+const AUTH_API = `${API_BASE}/api/auth/me`;
 
 export function useAdminDashboard() {
   const [adminUser, setAdminUser] = useState<AdminUser | null>(null);

@@ -2,7 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Keyboard, Square } from "lucide-react";
+import { AlertCircle, History, Keyboard, RefreshCw, Square } from "lucide-react";
 
 import PetugasNavbar from "@/components/petugas/PetugasNavbar";
 import QrScanner from "@/components/scan/QrScanner";
@@ -10,6 +10,7 @@ import ScanResultCard from "@/components/scan/ScanResultCard";
 import ScanStartCard from "@/components/scan/ScanStartCard";
 import { PetugasProfile } from "@/types/petugas";
 import { TicketCheckResult, TicketStatus } from "@/types/ticket";
+import { USE_MOCK } from "@/lib/mock";
 import {
   SessionExpiredError,
   getPetugasProfile,
@@ -17,17 +18,24 @@ import {
   resolveOnlineSince,
 } from "@/lib/petugas";
 import {
+  ScanHistoryItem,
   checkInTicket,
   extractTicketCode,
+  getScanHistory,
   isWrongGate,
   validateTicket,
 } from "@/lib/tickets";
 
-interface HistoryItem {
-  code: string;
-  status: TicketStatus;
-  checkedIn: boolean;
-  time: string;
+function formatHistoryTime(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+
+  return date.toLocaleTimeString("id-ID", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    timeZone: "Asia/Jakarta",
+  });
 }
 
 export default function PetugasScanPage() {
@@ -45,12 +53,41 @@ export default function PetugasScanPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [manualCode, setManualCode] = useState("");
-  const [history, setHistory] = useState<HistoryItem[]>([]);
+
+  // ---- riwayat scan ----
+  const [history, setHistory] = useState<ScanHistoryItem[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(!USE_MOCK);
+  const [historyError, setHistoryError] = useState<string | null>(null);
 
   // Kunci supaya 1 QR yang terbaca berkali-kali (tiap frame) hanya diproses sekali.
   const lockRef = useRef(false);
 
   const scanning = started && result === null && !busy;
+
+  const loadHistory = useCallback(async () => {
+    if (USE_MOCK) {
+      setHistoryLoading(false);
+      setHistoryError(null);
+      return;
+    }
+
+    setHistoryLoading(true);
+    setHistoryError(null);
+    try {
+      const items = await getScanHistory();
+      setHistory(items);
+    } catch (err: unknown) {
+      if (err instanceof SessionExpiredError) {
+        router.replace("/auth/login");
+        return;
+      }
+      setHistoryError(
+        err instanceof Error ? err.message : "Gagal memuat riwayat scan."
+      );
+    } finally {
+      setHistoryLoading(false);
+    }
+  }, [router]);
 
   useEffect(() => {
     let mounted = true;
@@ -63,7 +100,7 @@ export default function PetugasScanPage() {
       .catch((err: unknown) => {
         if (!mounted) return;
         if (err instanceof SessionExpiredError) {
-          router.replace("/login");
+          router.replace("/auth/login");
           return;
         }
         setProfileError(
@@ -75,6 +112,33 @@ export default function PetugasScanPage() {
     };
   }, [router]);
 
+  useEffect(() => {
+    if (!profile || USE_MOCK) return;
+    let active = true;
+    getScanHistory()
+      .then((items) => {
+        if (!active) return;
+        setHistory(items);
+        setHistoryError(null);
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        if (err instanceof SessionExpiredError) {
+          router.replace("/auth/login");
+          return;
+        }
+        setHistoryError(
+          err instanceof Error ? err.message : "Gagal memuat riwayat scan."
+        );
+      })
+      .finally(() => {
+        if (active) setHistoryLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [profile, router]);
+
   const pushHistory = useCallback(
     (code: string, status: TicketStatus, didCheckIn: boolean) => {
       setHistory((prev) =>
@@ -83,15 +147,10 @@ export default function PetugasScanPage() {
             code,
             status,
             checkedIn: didCheckIn,
-            time: new Date().toLocaleTimeString("id-ID", {
-              hour: "2-digit",
-              minute: "2-digit",
-              second: "2-digit",
-              timeZone: "Asia/Jakarta",
-            }),
+            time: new Date().toISOString(),
           },
           ...prev,
-        ].slice(0, 8)
+        ].slice(0, 50)
       );
     },
     []
@@ -123,13 +182,17 @@ export default function PetugasScanPage() {
           pushHistory(code, wrongGate ? "wrong_gate" : res.status, false);
         }
       } catch (err) {
+        if (err instanceof SessionExpiredError) {
+          router.replace("/auth/login");
+          return;
+        }
         setError(err instanceof Error ? err.message : "Gagal memeriksa tiket.");
         lockRef.current = false;
       } finally {
         setBusy(false);
       }
     },
-    [pushHistory, officerGate]
+    [pushHistory, officerGate, router]
   );
 
   async function handleConfirm() {
@@ -147,6 +210,9 @@ export default function PetugasScanPage() {
           ticket: res.ticket ?? result.ticket,
         });
         pushHistory(code, "valid", true);
+        if (!USE_MOCK) {
+          void loadHistory();
+        }
       } else {
         // Contoh: tiket keburu dipakai petugas lain antara validasi & check-in.
         setCheckedIn(false);
@@ -158,6 +224,10 @@ export default function PetugasScanPage() {
         pushHistory(code, res.status, false);
       }
     } catch (err) {
+      if (err instanceof SessionExpiredError) {
+        router.replace("/auth/login");
+        return;
+      }
       setError(err instanceof Error ? err.message : "Check-in gagal.");
     } finally {
       setBusy(false);
@@ -184,7 +254,7 @@ export default function PetugasScanPage() {
 
   async function handleRelogin() {
     await logoutPetugas();
-    router.replace("/login");
+    router.replace("/auth/login");
   }
 
   const successCount = history.filter((h) => h.checkedIn).length;
@@ -312,30 +382,74 @@ export default function PetugasScanPage() {
           </form>
         )}
 
-        {/* RINGKASAN & RIWAYAT SESI */}
-        {history.length > 0 && (
-          <section className="rounded-[20px] border border-gray-100 bg-white p-4 shadow-sm">
-            <div className="mb-3 flex items-center justify-between">
+        {/* RINGKASAN & RIWAYAT SCAN */}
+        <section className="rounded-[20px] border border-purple-100 bg-white p-4 shadow-sm">
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <History className="h-4 w-4 text-[#7C3AED]" />
               <h3 className="text-sm font-bold text-gray-900">
-                Riwayat scan sesi ini
+                Riwayat Scan Tiket
               </h3>
-              <span className="text-xs text-gray-500">
-                <span className="font-semibold text-emerald-600">
-                  {successCount} masuk
-                </span>{" "}
-                ·{" "}
-                <span className="font-semibold text-red-500">
-                  {rejectedCount} ditolak
-                </span>
-              </span>
             </div>
+            <div className="flex items-center gap-3">
+              {history.length > 0 && (
+                <span className="text-xs text-gray-500">
+                  <span className="font-semibold text-emerald-600">
+                    {successCount} masuk
+                  </span>{" "}
+                  ·{" "}
+                  <span className="font-semibold text-red-500">
+                    {rejectedCount} ditolak
+                  </span>
+                </span>
+              )}
+              {!USE_MOCK && (
+                <button
+                  type="button"
+                  onClick={() => void loadHistory()}
+                  disabled={historyLoading}
+                  title="Muat ulang riwayat"
+                  className="inline-flex items-center gap-1 rounded-full border border-purple-200 px-2.5 py-1 text-xs font-medium text-[#7C3AED] transition-colors hover:bg-[#F8F5FC] disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${historyLoading ? "animate-spin" : ""}`}
+                  />
+                  Muat Ulang
+                </button>
+              )}
+            </div>
+          </div>
+
+          {historyLoading && history.length === 0 ? (
+            <div className="py-6 text-center text-xs text-gray-500">
+              Memuat riwayat scan dari server...
+            </div>
+          ) : historyError ? (
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700">
+              <span className="flex items-center gap-2">
+                <AlertCircle className="h-4 w-4 shrink-0 text-red-500" />
+                {historyError}
+              </span>
+              <button
+                type="button"
+                onClick={() => void loadHistory()}
+                className="shrink-0 font-semibold text-red-700 underline hover:no-underline"
+              >
+                Coba Lagi
+              </button>
+            </div>
+          ) : history.length === 0 ? (
+            <p className="py-5 text-center text-xs text-gray-400">
+              Belum ada riwayat scan tiket.
+            </p>
+          ) : (
             <ul className="divide-y divide-gray-100">
               {history.map((h, i) => (
                 <li
-                  key={`${h.code}-${i}`}
-                  className="flex items-center justify-between gap-3 py-2 text-sm"
+                  key={h.id ? `hist-${h.id}` : `${h.code}-${i}`}
+                  className="flex items-center justify-between gap-3 py-2.5 text-sm"
                 >
-                  <span className="truncate font-medium text-gray-800">
+                  <span className="truncate font-mono text-xs font-medium text-gray-800 sm:text-sm">
                     {h.code}
                   </span>
                   <span className="flex shrink-0 items-center gap-2">
@@ -358,13 +472,15 @@ export default function PetugasScanPage() {
                         ? "Salah gate"
                         : "Ditolak"}
                     </span>
-                    <span className="text-xs text-gray-400">{h.time}</span>
+                    <span className="text-xs text-gray-400">
+                      {formatHistoryTime(h.time)}
+                    </span>
                   </span>
                 </li>
               ))}
             </ul>
-          </section>
-        )}
+          )}
+        </section>
       </main>
     </div>
   );

@@ -1,11 +1,24 @@
-
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
+import { ArrowLeft } from "lucide-react";
 
-const API_URL = "http://localhost:4000/api/event-submissions";
+import {
+  AdminBannerState,
+  AdminConfirmModal,
+  AdminStatePanel,
+  AdminToastBanner,
+} from "../../components/AdminUi";
+import {
+  SUBMISSION_STATUS_CONFIG,
+  formatCurrencyRupiah,
+  formatDateTimeIndonesian,
+} from "../../utils";
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
+const API_URL = `${API_BASE}/api/event-submissions`;
 
 function formatWhatsAppNumber(phone: string): string {
   let number = phone.replace(/\D/g, "");
@@ -47,16 +60,52 @@ type Submission = {
   } | null;
   status: string;
   admin_notes: string | null;
-  syarat_ketentuan: {
-    syarat: string[];
-    ketentuan: string[];
-  } | string[] | null;
+  syarat_ketentuan:
+    | {
+        syarat: string[];
+        ketentuan: string[];
+      }
+    | string[]
+    | null;
   users: {
     name: string;
     email: string;
     phone: string | null;
   } | null;
   event_submission_ticket_types: TicketType[];
+};
+
+type ReviewAction = "approve" | "needs_revision" | "rejected";
+
+const REVIEW_CONFIRM_COPY: Record<
+  ReviewAction,
+  {
+    title: string;
+    description: string;
+    confirmLabel: string;
+    tone: "primary" | "warning" | "danger";
+  }
+> = {
+  approve: {
+    title: "Setujui Pengajuan Event?",
+    description: "Event akan disetujui dan siap diproses sesuai alur publikasi.",
+    confirmLabel: "Ya, Setujui Event",
+    tone: "primary",
+  },
+  needs_revision: {
+    title: "Minta Revisi Pengajuan?",
+    description:
+      "Pengaju akan diminta memperbaiki detail pengajuan berdasarkan catatan admin yang Anda tulis.",
+    confirmLabel: "Ya, Minta Revisi",
+    tone: "warning",
+  },
+  rejected: {
+    title: "Tolak Pengajuan Event?",
+    description:
+      "Pengajuan ini akan ditandai ditolak beserta alasan pada catatan admin.",
+    confirmLabel: "Ya, Tolak Pengajuan",
+    tone: "danger",
+  },
 };
 
 export default function DetailPengajuanPage() {
@@ -69,98 +118,94 @@ export default function DetailPengajuanPage() {
   const [adminNotes, setAdminNotes] = useState("");
   const [actionLoading, setActionLoading] = useState(false);
   const [actionMessage, setActionMessage] = useState("");
+  const [banner, setBanner] = useState<AdminBannerState | null>(null);
+  const [pendingAction, setPendingAction] = useState<ReviewAction | null>(null);
 
-  // Mengambil detail pengajuan
-  useEffect(() => {
-    async function fetchDetail() {
-      try {
-        const res = await fetch(API_URL, {
-          credentials: "include",
-        });
+  const requestDetail = useCallback(async (): Promise<Submission> => {
+    const res = await fetch(API_URL, {
+      credentials: "include",
+    });
 
-        if (!res.ok) {
-          throw new Error("Gagal mengambil data pengajuan");
-        }
-
-        const result: Submission[] = await res.json();
-
-        const found = result.find(
-          (item) => String(item.id) === id
-        );
-
-        if (!found) {
-          throw new Error("Pengajuan tidak ditemukan");
-        }
-
-        setSubmission(found);
-      } catch (err) {
-        setError(
-          err instanceof Error ? err.message : "Terjadi kesalahan"
-        );
-      } finally {
-        setLoading(false);
-      }
+    if (!res.ok) {
+      throw new Error("Gagal mengambil data pengajuan");
     }
 
-    fetchDetail();
+    const result: Submission[] = await res.json();
+
+    const found = Array.isArray(result)
+      ? result.find((item) => String(item.id) === id)
+      : undefined;
+
+    if (!found) {
+      throw new Error("Pengajuan tidak ditemukan");
+    }
+
+    return found;
   }, [id]);
 
-  // Format tanggal
-  const formatDate = (date: string | null) => {
-    if (!date) return "-";
+  const fetchDetail = useCallback(async () => {
+    setLoading(true);
+    try {
+      const found = await requestDetail();
+      setSubmission(found);
+      setError("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Terjadi kesalahan");
+    } finally {
+      setLoading(false);
+    }
+  }, [requestDetail]);
 
-    return new Date(date).toLocaleString("id-ID", {
-      day: "numeric",
-      month: "long",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  };
+  useEffect(() => {
+    let active = true;
+    requestDetail()
+      .then((found) => {
+        if (!active) return;
+        setSubmission(found);
+        setError("");
+      })
+      .catch((err) => {
+        if (!active) return;
+        setError(err instanceof Error ? err.message : "Terjadi kesalahan");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [requestDetail]);
 
-  // Format harga
-  const formatPrice = (price: number) => {
-    return new Intl.NumberFormat("id-ID", {
-      style: "currency",
-      currency: "IDR",
-      maximumFractionDigits: 0,
-    }).format(price);
-  };
-
-  // Proses review pengajuan
-  const handleReview = async (
-    action: "approve" | "needs_revision" | "rejected"
-  ) => {
+  const requestReview = (action: ReviewAction) => {
     if (!submission) return;
+    setActionMessage("");
 
     if (action !== "approve" && !adminNotes.trim()) {
       setActionMessage("Catatan admin wajib diisi.");
       return;
     }
 
-    const confirmation =
-      action === "approve"
-        ? "Yakin ingin menyetujui pengajuan event ini?"
-        : action === "needs_revision"
-        ? "Yakin ingin meminta revisi pengajuan ini?"
-        : "Yakin ingin menolak pengajuan event ini?";
+    setPendingAction(action);
+  };
 
-    if (!window.confirm(confirmation)) return;
+  const executeReview = async () => {
+    if (!submission || !pendingAction) return;
 
     try {
       setActionLoading(true);
       setActionMessage("");
+      setBanner(null);
 
       const endpoint =
-        action === "approve"
+        pendingAction === "approve"
           ? `${API_URL}/${submission.id}/approve`
           : `${API_URL}/${submission.id}/review`;
 
       const body =
-        action === "approve"
+        pendingAction === "approve"
           ? undefined
           : JSON.stringify({
-              status: action,
+              status: pendingAction,
               admin_notes: adminNotes,
             });
 
@@ -176,432 +221,465 @@ export default function DetailPengajuanPage() {
       const result = await res.json();
 
       if (!res.ok) {
-        throw new Error(
-          result.message || "Gagal memproses pengajuan"
-        );
+        throw new Error(result.message || "Gagal memproses pengajuan");
       }
 
-      alert(result.message || "Pengajuan berhasil diproses");
-      window.location.reload();
+      setPendingAction(null);
+      setBanner({
+        type: "success",
+        message: result.message || "Pengajuan berhasil diproses.",
+      });
+      await fetchDetail();
     } catch (err) {
-      setActionMessage(
-        err instanceof Error ? err.message : "Terjadi kesalahan"
-      );
+      const msg = err instanceof Error ? err.message : "Terjadi kesalahan";
+      setActionMessage(msg);
+      setBanner({ type: "error", message: msg });
+      setPendingAction(null);
     } finally {
       setActionLoading(false);
     }
   };
 
-  // Tampilan loading
   if (loading) {
     return (
-      <div className="p-10 text-center text-gray-500">
-        Memuat detail pengajuan...
+      <div className="mx-auto max-w-5xl">
+        <div className="rounded-2xl border border-purple-100/80 bg-white shadow-sm">
+          <AdminStatePanel mode="loading" message="Memuat detail pengajuan..." />
+        </div>
       </div>
     );
   }
 
-  // Tampilan error
   if (error || !submission) {
     return (
-      <div className="p-10 text-center text-red-500">
-        {error || "Pengajuan tidak ditemukan"}
+      <div className="mx-auto max-w-5xl space-y-4">
+        <Link
+          href="/admin/pengajuan-event"
+          className="inline-flex items-center gap-1.5 text-sm font-medium text-[#7C3AED] hover:text-[#6D28D9]"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Kembali ke Pengajuan Event
+        </Link>
+        <div className="rounded-2xl border border-purple-100/80 bg-white shadow-sm">
+          <AdminStatePanel
+            mode="error"
+            title="Gagal memuat detail"
+            message={error || "Pengajuan tidak ditemukan"}
+            onRetry={() => void fetchDetail()}
+          />
+        </div>
       </div>
     );
   }
 
-  return (
-    <div className="min-h-screen bg-gray-50 p-6 md:p-10">
-      <div className="mx-auto max-w-5xl">
+  const statusCfg =
+    SUBMISSION_STATUS_CONFIG[submission.status] ?? {
+      label: submission.status,
+      badgeClass: "bg-slate-50 text-slate-600 border-slate-200/80",
+      dotClass: "bg-slate-400",
+    };
 
-        {/* Tombol kembali */}
+  const confirmCopy = pendingAction ? REVIEW_CONFIRM_COPY[pendingAction] : null;
+
+  return (
+    <div className="mx-auto max-w-5xl space-y-6">
+      <div>
         <Link
           href="/admin/pengajuan-event"
-          className="mb-6 inline-block text-purple-600 hover:text-purple-800"
+          className="mb-3 inline-flex items-center gap-1.5 text-sm font-medium text-[#7C3AED] hover:text-[#6D28D9]"
         >
-          ← Kembali ke Pengajuan Event
+          <ArrowLeft className="h-4 w-4" />
+          Kembali ke Pengajuan Event
         </Link>
 
-        {/* Header */}
-        <div className="mb-8">
-          <h1 className="text-3xl font-bold text-gray-900">
-            Detail Pengajuan
-          </h1>
-          <p className="mt-2 text-gray-500">
-            Periksa informasi event sebelum melakukan review.
-          </p>
-        </div>
-
-        {/* Banner Event */}
-        {submission.banner_url && (
-          <div className="mb-6 overflow-hidden rounded-2xl bg-white">
-            <img
-              src={submission.banner_url}
-              alt={submission.title}
-              className="max-h-96 w-full object-cover"
-            />
-          </div>
-        )}
-
-        <div className="space-y-6">
-
-          {/* Informasi Event */}
-          <section className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
-            <h2 className="mb-5 text-xl font-bold text-gray-900">
-              Informasi Event
-            </h2>
-
-            <div className="space-y-4">
-              <div>
-                <p className="text-sm text-gray-500">Nama Event</p>
-                <p className="font-semibold text-gray-900">
-                  {submission.title}
-                </p>
-              </div>
-
-              <div>
-                <p className="text-sm text-gray-500">Deskripsi</p>
-                <p className="whitespace-pre-line text-gray-700">
-                  {submission.description || "-"}
-                </p>
-              </div>
-
-              <div>
-                <p className="text-sm text-gray-500">Kota</p>
-                <p className="text-gray-900">
-                  {submission.city || "-"}
-                </p>
-              </div>
-
-              <div>
-                <p className="text-sm text-gray-500">Venue</p>
-                <p className="text-gray-900">
-                  {submission.venue || "-"}
-                </p>
-              </div>
-
-              <div>
-                <p className="text-sm text-gray-500">Alamat Venue</p>
-                <p className="text-gray-900">
-                  {submission.venue_address || "-"}
-                </p>
-              </div>
-
-              <div>
-                <p className="text-sm text-gray-500">
-                  Informasi Lokasi
-                </p>
-                <p className="text-gray-900">
-                  {submission.location_info || "-"}
-                </p>
-              </div>
-
-              <div>
-                <p className="text-sm text-gray-500">
-                  Mulai Event
-                </p>
-                <p className="text-gray-900">
-                  {formatDate(submission.start_at)}
-                </p>
-              </div>
-
-              <div>
-                <p className="text-sm text-gray-500">
-                  Selesai Event
-                </p>
-                <p className="text-gray-900">
-                  {formatDate(submission.end_at)}
-                </p>
-              </div>
-            </div>
-          </section>
-
-          {/* Syarat & Ketentuan */}
-          <section className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
-            <h2 className="mb-5 text-xl font-bold text-gray-900">
-              Syarat & Ketentuan
-            </h2>
-
-            {(() => {
-              const data = submission.syarat_ketentuan;
-
-              // Format data baru
-              const syarat = Array.isArray(data)
-                ? []
-                : data?.syarat || [];
-
-              const ketentuan = Array.isArray(data)
-                ? data
-                : data?.ketentuan || [];
-
-              const renderList = (
-                items: string[],
-                emptyText: string
-              ) => (
-                items.length > 0 ? (
-                  <ol className="list-decimal space-y-3 pl-5 text-gray-700">
-                    {items.map((item, index) => (
-                      <li key={index} className="pl-1">
-                        {item}
-                      </li>
-                    ))}
-                  </ol>
-                ) : (
-                  <p className="text-sm text-gray-500">
-                    {emptyText}
-                  </p>
-                )
-              );
-
-              return (
-                <div className="space-y-6">
-                  {/* Syarat */}
-                  <div>
-                    <h3 className="mb-3 font-semibold text-gray-900">
-                      Syarat
-                    </h3>
-
-                    {renderList(
-                      syarat,
-                      "Belum ada syarat yang ditambahkan."
-                    )}
-                  </div>
-
-                  <div className="border-t border-gray-100" />
-
-                  {/* Ketentuan */}
-                  <div>
-                    <h3 className="mb-3 font-semibold text-gray-900">
-                      Ketentuan
-                    </h3>
-
-                    {renderList(
-                      ketentuan,
-                      "Belum ada ketentuan yang ditambahkan."
-                    )}
-                  </div>
-                </div>
-              );
-            })()}
-          </section>
-
-          {/* Informasi Pengaju */}
-          <section className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
-            <h2 className="mb-5 text-xl font-bold text-gray-900">
-              Informasi Pengaju
-            </h2>
-
-            <div className="space-y-4">
-              <div>
-                <p className="text-sm text-gray-500">
-                  Nama Pengaju
-                </p>
-                <p className="font-medium text-gray-900">
-                  {submission.users?.name || "-"}
-                </p>
-              </div>
-
-              <div>
-                <p className="text-sm text-gray-500">
-                  Email
-                </p>
-                <p className="text-gray-700">
-                  {submission.users?.email || "-"}
-                </p>
-              </div>
-
-              <div>
-                <p className="text-sm text-gray-500">
-                  Nomor WhatsApp
-                </p>
-
-                <p className="font-medium text-gray-900">
-                  {submission.users?.phone || "Nomor belum ditambahkan"}
-                </p>
-              </div>
-
-              {submission.users?.phone &&
-                formatWhatsAppNumber(submission.users.phone) && (
-                  <a
-                    href={`https://wa.me/${formatWhatsAppNumber(
-                      submission.users.phone
-                    )}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-2 rounded-xl bg-green-600 px-5 py-3 font-medium text-white transition hover:bg-green-700"
-                  >
-                    Hubungi via WhatsApp
-                  </a>
-                )}
-            </div>
-          </section>
-
-          {/* Jenis Tiket */}
-          <section className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
-            <h2 className="mb-5 text-xl font-bold text-gray-900">
-              Jenis Tiket
-            </h2>
-
-            {submission.event_submission_ticket_types?.length ? (
-              <div className="space-y-4">
-                {submission.event_submission_ticket_types.map(
-                  (ticket) => (
-                    <div
-                      key={ticket.id}
-                      className="rounded-xl border border-gray-200 p-4"
-                    >
-                      <h3 className="font-semibold text-gray-900">
-                        {ticket.name}
-                      </h3>
-
-                      <p className="mt-2 font-medium text-purple-700">
-                        {formatPrice(ticket.price)}
-                      </p>
-
-                      <p className="text-sm text-gray-500">
-                        Kuota: {ticket.quota} tiket
-                      </p>
-
-                      <p className="mt-2 text-sm text-gray-500">
-                        Penjualan mulai: {formatDate(ticket.sale_start)}
-                      </p>
-
-                      <p className="text-sm text-gray-500">
-                        Penjualan berakhir: {formatDate(ticket.sale_end)}
-                      </p>
-
-                      <p className="mt-2 text-sm text-gray-700">
-                        {ticket.description || "-"}
-                      </p>
-                    </div>
-                  )
-                )}
-              </div>
-            ) : (
-              <p className="text-gray-500">
-                Belum ada jenis tiket.
-              </p>
-            )}
-          </section>
-
-          {/* Denah & Pengaturan Tempat Duduk */}
-          <section className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
-            <h2 className="mb-5 text-xl font-bold text-gray-900">
-              Denah & Pengaturan Tempat Duduk
-            </h2>
-
-            {submission.seating_layout ? (
-              <div className="space-y-4">
-                <div>
-                  <p className="text-sm text-gray-500">Preset Denah</p>
-                  <p className="font-semibold text-gray-900">
-                    {submission.seating_layout.preset === "festival_standing"
-                      ? "Festival Standing"
-                      : submission.seating_layout.preset}
-                  </p>
-                </div>
-
-                <div>
-                  <p className="text-sm text-gray-500">Catatan Denah</p>
-                  <p className="whitespace-pre-line text-gray-900">
-                    {submission.seating_layout.notes || "-"}
-                  </p>
-                </div>
-              </div>
-            ) : (
-              <p className="text-sm text-gray-500">
-                Belum ada pengaturan denah dan tempat duduk.
-              </p>
-            )}
-          </section>
-
-          {/* Review Pengajuan */}
-          <section className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
-            <h2 className="mb-4 text-xl font-bold text-gray-900">
-              Review Pengajuan
-            </h2>
-
-            <p className="mb-4 text-sm text-gray-500">
-              Status saat ini:{" "}
-              <span className="font-semibold text-purple-700">
-                {submission.status === "pending_review"
-                  ? "Menunggu Review"
-                  : submission.status === "needs_revision"
-                  ? "Perlu Revisi"
-                  : submission.status === "approved"
-                  ? "Disetujui"
-                  : submission.status === "rejected"
-                  ? "Ditolak"
-                  : submission.status}
-              </span>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h1 className="text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
+              Detail Pengajuan
+            </h1>
+            <p className="mt-1 text-sm text-slate-500">
+              Periksa informasi event sebelum melakukan review.
             </p>
+          </div>
 
-            {submission.admin_notes && (
-              <div className="mb-5 rounded-xl bg-gray-50 p-4">
-                <p className="mb-1 text-sm font-medium text-gray-700">
-                  Catatan review sebelumnya
-                </p>
-                <p className="whitespace-pre-line text-gray-600">
-                  {submission.admin_notes}
-                </p>
-              </div>
-            )}
-
-            {submission.status === "pending_review" ? (
-              <>
-                <label className="mb-2 block text-sm font-medium text-gray-700">
-                  Catatan Admin
-                </label>
-
-                <textarea
-                  value={adminNotes}
-                  onChange={(e) => setAdminNotes(e.target.value)}
-                  placeholder="Tulis catatan jika ingin meminta revisi atau menolak pengajuan..."
-                  rows={4}
-                  className="mb-5 w-full rounded-xl border border-gray-300 p-3 text-gray-800 outline-none focus:border-purple-500 focus:ring-2 focus:ring-purple-100"
-                />
-
-                {actionMessage && (
-                  <p className="mb-4 text-sm text-red-600">
-                    {actionMessage}
-                  </p>
-                )}
-
-                <div className="flex flex-wrap gap-3">
-                  <button
-                    disabled={actionLoading}
-                    onClick={() => handleReview("approve")}
-                    className="rounded-xl bg-green-600 px-5 py-3 font-medium text-white hover:bg-green-700 disabled:opacity-50"
-                  >
-                    {actionLoading ? "Memproses..." : "Setujui Event"}
-                  </button>
-
-                  <button
-                    disabled={actionLoading}
-                    onClick={() => handleReview("needs_revision")}
-                    className="rounded-xl bg-amber-500 px-5 py-3 font-medium text-white hover:bg-amber-600 disabled:opacity-50"
-                  >
-                    {actionLoading ? "Memproses..." : "Minta Revisi"}
-                  </button>
-
-                  <button
-                    disabled={actionLoading}
-                    onClick={() => handleReview("rejected")}
-                    className="rounded-xl bg-red-600 px-5 py-3 font-medium text-white hover:bg-red-700 disabled:opacity-50"
-                  >
-                    {actionLoading ? "Memproses..." : "Tolak Pengajuan"}
-                  </button>
-                </div>
-              </>
-            ) : (
-              <p className="text-sm text-gray-500">
-                Pengajuan ini sudah diproses dan tidak tersedia untuk review ulang melalui halaman ini.
-              </p>
-            )}
-          </section>
-
+          <span
+            className={`inline-flex w-fit items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${statusCfg.badgeClass}`}
+          >
+            <span className={`h-2 w-2 rounded-full ${statusCfg.dotClass}`} />
+            {statusCfg.label}
+          </span>
         </div>
       </div>
+
+      <AdminToastBanner banner={banner} onDismiss={() => setBanner(null)} />
+
+      {submission.banner_url && (
+        <div className="overflow-hidden rounded-2xl border border-purple-100/80 bg-white shadow-sm">
+          <img
+            src={submission.banner_url}
+            alt={submission.title}
+            className="max-h-96 w-full object-cover"
+          />
+        </div>
+      )}
+
+      <div className="space-y-6">
+        {/* Informasi Event */}
+        <section className="rounded-2xl border border-purple-100/80 bg-white p-6 shadow-sm">
+          <h2 className="mb-5 text-lg font-bold text-slate-900">
+            Informasi Event
+          </h2>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="sm:col-span-2">
+              <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
+                Nama Event
+              </p>
+              <p className="mt-1 font-semibold text-slate-900">
+                {submission.title}
+              </p>
+            </div>
+
+            <div className="sm:col-span-2">
+              <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
+                Deskripsi
+              </p>
+              <p className="mt-1 whitespace-pre-line text-sm text-slate-700">
+                {submission.description || "-"}
+              </p>
+            </div>
+
+            <div>
+              <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
+                Kota
+              </p>
+              <p className="mt-1 text-sm text-slate-900">
+                {submission.city || "-"}
+              </p>
+            </div>
+
+            <div>
+              <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
+                Venue
+              </p>
+              <p className="mt-1 text-sm text-slate-900">
+                {submission.venue || "-"}
+              </p>
+            </div>
+
+            <div>
+              <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
+                Alamat Venue
+              </p>
+              <p className="mt-1 text-sm text-slate-900">
+                {submission.venue_address || "-"}
+              </p>
+            </div>
+
+            <div>
+              <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
+                Informasi Lokasi
+              </p>
+              <p className="mt-1 text-sm text-slate-900">
+                {submission.location_info || "-"}
+              </p>
+            </div>
+
+            <div>
+              <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
+                Mulai Event
+              </p>
+              <p className="mt-1 text-sm text-slate-900">
+                {formatDateTimeIndonesian(submission.start_at)}
+              </p>
+            </div>
+
+            <div>
+              <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
+                Selesai Event
+              </p>
+              <p className="mt-1 text-sm text-slate-900">
+                {formatDateTimeIndonesian(submission.end_at)}
+              </p>
+            </div>
+          </div>
+        </section>
+
+        {/* Syarat & Ketentuan */}
+        <section className="rounded-2xl border border-purple-100/80 bg-white p-6 shadow-sm">
+          <h2 className="mb-5 text-lg font-bold text-slate-900">
+            Syarat & Ketentuan
+          </h2>
+
+          {(() => {
+            const data = submission.syarat_ketentuan;
+
+            const syarat = Array.isArray(data) ? [] : data?.syarat || [];
+            const ketentuan = Array.isArray(data)
+              ? data
+              : data?.ketentuan || [];
+
+            const renderList = (items: string[], emptyText: string) =>
+              items.length > 0 ? (
+                <ol className="list-decimal space-y-2.5 pl-5 text-sm text-slate-700">
+                  {items.map((item, index) => (
+                    <li key={index} className="pl-1">
+                      {item}
+                    </li>
+                  ))}
+                </ol>
+              ) : (
+                <p className="text-sm text-slate-500">{emptyText}</p>
+              );
+
+            return (
+              <div className="space-y-6">
+                <div>
+                  <h3 className="mb-2.5 text-sm font-semibold text-slate-900">
+                    Syarat
+                  </h3>
+                  {renderList(syarat, "Belum ada syarat yang ditambahkan.")}
+                </div>
+
+                <div className="border-t border-slate-100" />
+
+                <div>
+                  <h3 className="mb-2.5 text-sm font-semibold text-slate-900">
+                    Ketentuan
+                  </h3>
+                  {renderList(
+                    ketentuan,
+                    "Belum ada ketentuan yang ditambahkan."
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+        </section>
+
+        {/* Informasi Pengaju */}
+        <section className="rounded-2xl border border-purple-100/80 bg-white p-6 shadow-sm">
+          <h2 className="mb-5 text-lg font-bold text-slate-900">
+            Informasi Pengaju
+          </h2>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div>
+              <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
+                Nama Pengaju
+              </p>
+              <p className="mt-1 text-sm font-medium text-slate-900">
+                {submission.users?.name || "-"}
+              </p>
+            </div>
+
+            <div>
+              <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
+                Email
+              </p>
+              <p className="mt-1 text-sm text-slate-700">
+                {submission.users?.email || "-"}
+              </p>
+            </div>
+
+            <div>
+              <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
+                Nomor WhatsApp
+              </p>
+              <p className="mt-1 text-sm font-medium text-slate-900">
+                {submission.users?.phone || "Nomor belum ditambahkan"}
+              </p>
+            </div>
+          </div>
+
+          {submission.users?.phone &&
+            formatWhatsAppNumber(submission.users.phone) && (
+              <div className="mt-5">
+                <a
+                  href={`https://wa.me/${formatWhatsAppNumber(
+                    submission.users.phone
+                  )}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700"
+                >
+                  Hubungi via WhatsApp
+                </a>
+              </div>
+            )}
+        </section>
+
+        {/* Jenis Tiket */}
+        <section className="rounded-2xl border border-purple-100/80 bg-white p-6 shadow-sm">
+          <h2 className="mb-5 text-lg font-bold text-slate-900">Jenis Tiket</h2>
+
+          {submission.event_submission_ticket_types?.length ? (
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+              {submission.event_submission_ticket_types.map((ticket) => (
+                <div
+                  key={ticket.id}
+                  className="rounded-xl border border-purple-100 bg-[#F8F5FC]/50 p-4"
+                >
+                  <h3 className="font-semibold text-slate-900">
+                    {ticket.name}
+                  </h3>
+
+                  <p className="mt-1.5 text-base font-bold text-[#7C3AED]">
+                    {formatCurrencyRupiah(ticket.price)}
+                  </p>
+
+                  <p className="mt-1 text-xs font-medium text-slate-600">
+                    Kuota: {ticket.quota} tiket
+                  </p>
+
+                  <p className="mt-2 text-xs text-slate-500">
+                    Penjualan mulai: {formatDateTimeIndonesian(ticket.sale_start)}
+                  </p>
+
+                  <p className="text-xs text-slate-500">
+                    Penjualan berakhir: {formatDateTimeIndonesian(ticket.sale_end)}
+                  </p>
+
+                  <p className="mt-2 text-xs text-slate-700">
+                    {ticket.description || "-"}
+                  </p>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-sm text-slate-500">Belum ada jenis tiket.</p>
+          )}
+        </section>
+
+        {/* Denah & Pengaturan Tempat Duduk */}
+        <section className="rounded-2xl border border-purple-100/80 bg-white p-6 shadow-sm">
+          <h2 className="mb-5 text-lg font-bold text-slate-900">
+            Denah & Pengaturan Tempat Duduk
+          </h2>
+
+          {submission.seating_layout ? (
+            <div className="space-y-4">
+              <div>
+                <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
+                  Preset Denah
+                </p>
+                <p className="mt-1 text-sm font-semibold text-slate-900">
+                  {submission.seating_layout.preset === "festival_standing"
+                    ? "Festival Standing"
+                    : submission.seating_layout.preset || "-"}
+                </p>
+              </div>
+
+              <div>
+                <p className="text-xs font-medium uppercase tracking-wide text-slate-400">
+                  Catatan Denah
+                </p>
+                <p className="mt-1 whitespace-pre-line text-sm text-slate-900">
+                  {submission.seating_layout.notes || "-"}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <p className="text-sm text-slate-500">
+              Belum ada pengaturan denah dan tempat duduk.
+            </p>
+          )}
+        </section>
+
+        {/* Review Pengajuan */}
+        <section className="rounded-2xl border border-purple-100/80 bg-white p-6 shadow-sm">
+          <h2 className="mb-4 text-lg font-bold text-slate-900">
+            Review Pengajuan
+          </h2>
+
+          <p className="mb-4 text-sm text-slate-500">
+            Status saat ini:{" "}
+            <span className="font-semibold text-[#7C3AED]">
+              {statusCfg.label}
+            </span>
+          </p>
+
+          {submission.admin_notes && (
+            <div className="mb-5 rounded-xl border border-purple-100 bg-[#F8F5FC] p-4">
+              <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Catatan review sebelumnya
+              </p>
+              <p className="whitespace-pre-line text-sm text-slate-700">
+                {submission.admin_notes}
+              </p>
+            </div>
+          )}
+
+          {submission.status === "pending_review" ? (
+            <>
+              <label className="mb-2 block text-sm font-semibold text-slate-700">
+                Catatan Admin
+              </label>
+
+              <textarea
+                value={adminNotes}
+                onChange={(e) => setAdminNotes(e.target.value)}
+                placeholder="Tulis catatan jika ingin meminta revisi atau menolak pengajuan..."
+                rows={4}
+                className="mb-4 w-full rounded-xl border border-slate-200 p-3 text-sm text-slate-800 outline-none focus:border-[#7C3AED] focus:ring-2 focus:ring-purple-100"
+              />
+
+              {actionMessage && (
+                <p className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">
+                  {actionMessage}
+                </p>
+              )}
+
+              <div className="flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  disabled={actionLoading}
+                  onClick={() => requestReview("approve")}
+                  className="rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  {actionLoading ? "Memproses..." : "Setujui Event"}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={actionLoading}
+                  onClick={() => requestReview("needs_revision")}
+                  className="rounded-xl bg-amber-500 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-amber-600 disabled:opacity-50"
+                >
+                  {actionLoading ? "Memproses..." : "Minta Revisi"}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={actionLoading}
+                  onClick={() => requestReview("rejected")}
+                  className="rounded-xl bg-rose-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-rose-700 disabled:opacity-50"
+                >
+                  {actionLoading ? "Memproses..." : "Tolak Pengajuan"}
+                </button>
+              </div>
+            </>
+          ) : (
+            <p className="text-sm text-slate-500">
+              Pengajuan ini sudah diproses dan tidak tersedia untuk review
+              ulang melalui halaman ini.
+            </p>
+          )}
+        </section>
+      </div>
+
+      <AdminConfirmModal
+        open={Boolean(pendingAction)}
+        title={confirmCopy?.title ?? ""}
+        description={confirmCopy?.description ?? ""}
+        confirmLabel={confirmCopy?.confirmLabel}
+        tone={confirmCopy?.tone ?? "primary"}
+        loading={actionLoading}
+        onConfirm={() => void executeReview()}
+        onCancel={() => {
+          if (!actionLoading) setPendingAction(null);
+        }}
+      />
     </div>
   );
 }

@@ -23,12 +23,29 @@ if (!process.env.SESSION_SECRET) {
   throw new Error("SESSION_SECRET belum diatur di file .env");
 }
 
+const ALLOWED_ORIGINS = new Set([
+  "http://localhost:3000",
+  "http://localhost:8081",
+  "http://127.0.0.1:3000",
+  "http://127.0.0.1:8081",
+]);
+
+function isAllowedOrigin(origin) {
+  if (!origin) return true;
+  if (ALLOWED_ORIGINS.has(origin)) return true;
+  return /^http:\/\/(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)\d{1,3}\.\d{1,3}:(3000|8081)$/.test(
+    origin
+  );
+}
+
 app.use(
   cors({
-    origin: [
-      "http://localhost:3000",
-      "http://localhost:8081",
-    ],
+    origin(origin, callback) {
+      if (isAllowedOrigin(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error("Origin tidak diizinkan oleh CORS"));
+    },
     credentials: true,
   })
 );
@@ -82,6 +99,9 @@ app.get("/api/categories", async (req, res) => {
   res.json(data);
 });
 
-app.listen(4000, () => {
-  console.log("Server berjalan di http://localhost:4000");
+const PORT = Number(process.env.PORT) || 4000;
+const HOST = process.env.HOST || "0.0.0.0";
+
+app.listen(PORT, HOST, () => {
+  console.log(`Server berjalan di http://${HOST}:${PORT} (LAN port ${PORT})`);
 });

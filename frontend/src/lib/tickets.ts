@@ -8,7 +8,9 @@ import {
 } from "@/types/ticket";
 
 const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://localhost:4000";
+  process.env.NEXT_PUBLIC_API_BASE_URL ??
+  process.env.NEXT_PUBLIC_API_URL ??
+  "http://localhost:4000";
 
 async function request(path: string, init: RequestInit = {}) {
   const res = await fetch(`${API_BASE_URL}/api/tickets${path}`, {
@@ -63,11 +65,17 @@ export async function checkInTicket(code: string): Promise<CheckInResult> {
   return { ...toResult(json), success: Boolean(json.success) };
 }
 
-export async function getScanHistory(): Promise<
-  { code: string; status: TicketStatus; checkedIn: boolean; time: string }[]
-> {
+export interface ScanHistoryItem {
+  id?: number;
+  code: string;
+  status: TicketStatus;
+  checkedIn: boolean;
+  time: string;
+}
+
+export async function getScanHistory(): Promise<ScanHistoryItem[]> {
   const json = await request("/history");
-  return json.data;
+  return Array.isArray(json?.data) ? json.data : [];
 }
 
 export function formatDateTime(value?: string | null): string {
