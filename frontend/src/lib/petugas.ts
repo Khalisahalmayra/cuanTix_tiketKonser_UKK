@@ -1,4 +1,5 @@
 import {
+  AssignedPetugasEvent,
   HelpCategory,
   PetugasApiResponse,
   PetugasProfile,
@@ -44,6 +45,27 @@ export async function getPetugasProfile(): Promise<PetugasProfile> {
   // Asumsi response: { data: {...} } atau objek langsung
   const raw: PetugasApiResponse = json.data ?? json;
   return mapPetugasApiResponse(raw);
+}
+
+/** Daftar event yang ditugaskan kepada petugas yang sedang login. */
+export async function getPetugasAssignedEvents(): Promise<
+  AssignedPetugasEvent[]
+> {
+  if (USE_MOCK) {
+    const profile = await mockGetPetugasProfile();
+    return profile.assignedEvents ?? [];
+  }
+
+  const res = await fetch(`${API_BASE_URL}/api/petugas/events`, {
+    headers: authHeaders(),
+    credentials: "include",
+    cache: "no-store",
+  });
+  if (res.status === 401 || res.status === 403) throw new SessionExpiredError();
+  if (!res.ok) throw new Error("Gagal memuat daftar event petugas.");
+
+  const json = await res.json();
+  return Array.isArray(json?.data) ? json.data : [];
 }
 
 export async function logoutPetugas(): Promise<void> {

@@ -3,6 +3,15 @@ const express = require("express");
 const supabase = require("../config/database");
 const { verifyToken, requireAdmin } = require("../middleware/auth");
 const { sanitizeTerms } = require("../utils/terms");
+const {
+  isMissingAssignmentsTableError,
+  normalizeEventIds,
+  verifyEventsExist,
+  fetchAssignmentsByPetugasIds,
+  syncLegacyPrimaryEvent,
+  replacePetugasEventAssignments,
+  getAssignedEventsForPetugas,
+} = require("../utils/petugasAssignments");
 const bcrypt = require("bcryptjs");
 const multer = require("multer");
 
@@ -773,43 +782,96 @@ async function buildPetugasChanges(body, excludeId = null) {
   return { changes };
 }
 
-// GET /api/admin/petugas -> daftar petugas
-router.get("/petugas", async (req, res) => {
-  const { data, error } = await supabase
-    .from("users")
-    .select(
-      "id, name, email, phone, gate, event_id, shift_name, shift_start, shift_end, events(title)"
-    )
-    .eq("role", "petugas")
-    .order("name", { ascending: true });
-
-  if (error) {
-    return res.status(500).json({
-      message: "Gagal mengambil data petugas",
-      error: error.message,
-    });
+async function findPetugasUser(rawId) {
+  const petugasId = Number(rawId);
+  if (!Number.isInteger(petugasId) || petugasId <= 0) {
+    return { error: "ID petugas tidak valid", status: 400 };
   }
 
-  res.json(
-    (data || []).map((p) => ({
-      id: p.id,
-      name: p.name,
-      email: p.email,
-      phone: p.phone,
-      gate: p.gate,
-      event_id: p.event_id,
-      event_title: p.events?.title ?? null,
-      shift_name: p.shift_name,
-      shift_start: hhmm(p.shift_start),
-      shift_end: hhmm(p.shift_end),
-    }))
-  );
+  const { data, error } = await supabase
+    .from("users")
+    .select("id, name, event_id, events(id, title, status, start_at, city, venue)")
+    .eq("id", petugasId)
+    .eq("role", "petugas")
+    .maybeSingle();
+
+  if (error) {
+    return { error: "Gagal memeriksa data petugas", status: 500, detail: error.message };
+  }
+
+  if (!data) {
+    return { error: "Petugas tidak ditemukan", status: 404 };
+  }
+
+  return { petugas: data, petugasId };
+}
+
+function buildPetugasAssignmentResponse(petugasId, assignedEvents) {
+  return {
+    petugas_id: Number(petugasId),
+    assigned_events: assignedEvents,
+    event_ids: assignedEvents.map((ev) => Number(ev.id)),
+  };
+}
+
+// GET /api/admin/petugas -> daftar petugas beserta event yang ditugaskan
+router.get("/petugas", async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("users")
+      .select(
+        "id, name, email, phone, gate, event_id, shift_name, shift_start, shift_end, events(id, title, status, start_at, city, venue)"
+      )
+      .eq("role", "petugas")
+      .order("name", { ascending: true });
+
+    if (error) {
+      return res.status(500).json({
+        message: "Gagal mengambil data petugas",
+        error: error.message,
+      });
+    }
+
+    const { assignmentsByPetugas } = await fetchAssignmentsByPetugasIds(
+      data || []
+    );
+
+    res.json(
+      (data || []).map((p) => {
+        const assignedEvents = assignmentsByPetugas.get(Number(p.id)) || [];
+        return {
+          id: p.id,
+          name: p.name,
+          email: p.email,
+          phone: p.phone,
+          gate: p.gate,
+          event_id: assignedEvents[0]?.id ?? p.event_id ?? null,
+          event_ids: assignedEvents.map((ev) => ev.id),
+          event_title:
+            assignedEvents.length > 0
+              ? assignedEvents.map((ev) => ev.title).join(", ")
+              : p.events?.title ?? null,
+          assigned_events: assignedEvents,
+          shift_name: p.shift_name,
+          shift_start: hhmm(p.shift_start),
+          shift_end: hhmm(p.shift_end),
+        };
+      })
+    );
+  } catch (err) {
+    console.error("List petugas error:", err);
+
+    res.status(500).json({
+      message: "Gagal mengambil data petugas",
+      error: err.message,
+    });
+  }
 });
 
 // POST /api/admin/petugas -> buat akun petugas baru
 router.post("/petugas", async (req, res) => {
   try {
-    const { name, email, password } = req.body;
+    const { name, email, password, event_ids } = req.body;
 
     if (!name || !email) {
       return res.status(400).json({
@@ -823,6 +885,21 @@ router.post("/petugas", async (req, res) => {
       });
     }
 
+    let validatedEventIds = null;
+    if (event_ids !== undefined) {
+      const normalized = normalizeEventIds(event_ids);
+      if (normalized.error) {
+        return res.status(400).json({ message: normalized.error });
+      }
+      const verified = await verifyEventsExist(normalized.eventIds);
+      if (verified.error) {
+        return res
+          .status(verified.status || 400)
+          .json({ message: verified.error });
+      }
+      validatedEventIds = normalized.eventIds;
+    }
+
     const {
       changes,
       error: vError,
@@ -831,6 +908,10 @@ router.post("/petugas", async (req, res) => {
 
     if (vError) {
       return res.status(status).json({ message: vError });
+    }
+
+    if (validatedEventIds !== null) {
+      changes.event_id = validatedEventIds[0] ?? null;
     }
 
     const password_hash = await bcrypt.hash(String(password), 10);
@@ -852,6 +933,25 @@ router.post("/petugas", async (req, res) => {
       });
     }
 
+    const syncIds =
+      validatedEventIds !== null
+        ? validatedEventIds
+        : changes.event_id
+          ? [Number(changes.event_id)]
+          : [];
+
+    if (syncIds.length > 0) {
+      try {
+        await replacePetugasEventAssignments(data.id, syncIds);
+      } catch (assignErr) {
+        if (!(assignErr.statusCode === 503 && syncIds.length <= 1)) {
+          return res.status(assignErr.statusCode || 500).json({
+            message: assignErr.message,
+          });
+        }
+      }
+    }
+
     res.status(201).json({
       message: "Petugas berhasil ditambahkan",
       id: data.id,
@@ -868,6 +968,23 @@ router.post("/petugas", async (req, res) => {
 // PATCH /api/admin/petugas/:id -> ubah data petugas
 router.patch("/petugas/:id", async (req, res) => {
   try {
+    const { password, event_ids } = req.body;
+
+    let validatedEventIds = null;
+    if (event_ids !== undefined) {
+      const normalized = normalizeEventIds(event_ids);
+      if (normalized.error) {
+        return res.status(400).json({ message: normalized.error });
+      }
+      const verified = await verifyEventsExist(normalized.eventIds);
+      if (verified.error) {
+        return res
+          .status(verified.status || 400)
+          .json({ message: verified.error });
+      }
+      validatedEventIds = normalized.eventIds;
+    }
+
     const {
       changes,
       error: vError,
@@ -878,9 +995,11 @@ router.patch("/petugas/:id", async (req, res) => {
       return res.status(status).json({ message: vError });
     }
 
-    // Reset password hanya jika diisi
-    const { password } = req.body;
+    if (validatedEventIds !== null) {
+      changes.event_id = validatedEventIds[0] ?? null;
+    }
 
+    // Reset password hanya jika diisi
     if (password !== undefined && String(password) !== "") {
       if (String(password).length < 6) {
         return res.status(400).json({
@@ -921,12 +1040,251 @@ router.patch("/petugas/:id", async (req, res) => {
       });
     }
 
+    if (validatedEventIds !== null || req.body.event_id !== undefined) {
+      const syncIds =
+        validatedEventIds !== null
+          ? validatedEventIds
+          : changes.event_id
+            ? [Number(changes.event_id)]
+            : [];
+
+      try {
+        await replacePetugasEventAssignments(data.id, syncIds);
+      } catch (assignErr) {
+        if (!(assignErr.statusCode === 503 && syncIds.length <= 1)) {
+          return res.status(assignErr.statusCode || 500).json({
+            message: assignErr.message,
+          });
+        }
+      }
+    }
+
     res.json({ message: "Data petugas berhasil disimpan" });
   } catch (err) {
     console.error("Update petugas error:", err);
 
     res.status(500).json({
       message: "Terjadi kesalahan pada server",
+    });
+  }
+});
+
+// GET /api/admin/petugas/:id/events -> daftar event yang ditugaskan ke satu petugas
+router.get("/petugas/:id/events", async (req, res) => {
+  try {
+    const found = await findPetugasUser(req.params.id);
+    if (found.error) {
+      return res.status(found.status).json({ message: found.error });
+    }
+
+    const { assignmentsByPetugas } = await fetchAssignmentsByPetugasIds([
+      found.petugas,
+    ]);
+    const assignedEvents = assignmentsByPetugas.get(found.petugasId) || [];
+
+    return res.json({
+      data: buildPetugasAssignmentResponse(found.petugasId, assignedEvents),
+    });
+  } catch (err) {
+    console.error("Get petugas events error:", err);
+    return res.status(500).json({
+      message: "Gagal mengambil penugasan event petugas",
+      error: err.message,
+    });
+  }
+});
+
+// PUT /api/admin/petugas/:id/events -> ganti / sinkronkan daftar penugasan event petugas
+router.put("/petugas/:id/events", async (req, res) => {
+  try {
+    const found = await findPetugasUser(req.params.id);
+    if (found.error) {
+      return res.status(found.status).json({ message: found.error });
+    }
+
+    const normalized = normalizeEventIds(req.body?.event_ids ?? []);
+    if (normalized.error) {
+      return res.status(400).json({ message: normalized.error });
+    }
+
+    const verified = await verifyEventsExist(normalized.eventIds);
+    if (verified.error) {
+      return res
+        .status(verified.status || 400)
+        .json({ message: verified.error });
+    }
+
+    await replacePetugasEventAssignments(found.petugasId, normalized.eventIds);
+    const refreshed = await getAssignedEventsForPetugas(found.petugasId);
+    const assignedEvents = refreshed?.assigned_events || [];
+
+    return res.json({
+      message: "Penugasan event petugas berhasil diperbarui",
+      data: buildPetugasAssignmentResponse(found.petugasId, assignedEvents),
+    });
+  } catch (err) {
+    console.error("Replace petugas events error:", err);
+    return res.status(err.statusCode || 500).json({
+      message: err.message || "Gagal memperbarui penugasan event petugas",
+    });
+  }
+});
+
+// POST /api/admin/petugas/:id/events -> tambahkan satu atau beberapa event ke petugas
+router.post("/petugas/:id/events", async (req, res) => {
+  try {
+    const found = await findPetugasUser(req.params.id);
+    if (found.error) {
+      return res.status(found.status).json({ message: found.error });
+    }
+
+    const rawIds =
+      req.body?.event_ids !== undefined
+        ? req.body.event_ids
+        : req.body?.event_id !== undefined
+          ? [req.body.event_id]
+          : null;
+
+    if (!rawIds) {
+      return res.status(400).json({
+        message: "event_id atau event_ids wajib diisi",
+      });
+    }
+
+    const normalized = normalizeEventIds(rawIds);
+    if (normalized.error) {
+      return res.status(400).json({ message: normalized.error });
+    }
+
+    if (normalized.eventIds.length === 0) {
+      return res.status(400).json({
+        message: "Minimal satu event harus dipilih untuk ditambahkan",
+      });
+    }
+
+    const verified = await verifyEventsExist(normalized.eventIds);
+    if (verified.error) {
+      return res
+        .status(verified.status || 400)
+        .json({ message: verified.error });
+    }
+
+    // Pastikan penugasan lama pada users.event_id tetap ikut tersinkron bila belum ada di tabel relasi
+    const { assignmentsByPetugas, tableReady } =
+      await fetchAssignmentsByPetugasIds([found.petugas]);
+
+    if (!tableReady) {
+      return res.status(503).json({
+        message:
+          "Tabel petugas_event_assignments belum tersedia. Jalankan SQL migration 004_add_petugas_event_assignments.sql terlebih dahulu.",
+      });
+    }
+
+    const existingIds = (assignmentsByPetugas.get(found.petugasId) || []).map(
+      (ev) => Number(ev.id)
+    );
+    const mergedIds = [
+      ...new Set([...existingIds, ...normalized.eventIds]),
+    ];
+
+    const rowsToUpsert = mergedIds.map((event_id) => ({
+      petugas_id: found.petugasId,
+      event_id,
+    }));
+
+    const { error: upsertError } = await supabase
+      .from("petugas_event_assignments")
+      .upsert(rowsToUpsert, {
+        onConflict: "petugas_id,event_id",
+        ignoreDuplicates: true,
+      });
+
+    if (upsertError) {
+      if (isMissingAssignmentsTableError(upsertError)) {
+        return res.status(503).json({
+          message:
+            "Tabel petugas_event_assignments belum tersedia. Jalankan SQL migration 004_add_petugas_event_assignments.sql terlebih dahulu.",
+        });
+      }
+      throw upsertError;
+    }
+
+    await syncLegacyPrimaryEvent(found.petugasId, mergedIds);
+    const refreshed = await getAssignedEventsForPetugas(found.petugasId);
+    const assignedEvents = refreshed?.assigned_events || [];
+
+    return res.status(201).json({
+      message: "Penugasan event berhasil ditambahkan",
+      data: buildPetugasAssignmentResponse(found.petugasId, assignedEvents),
+    });
+  } catch (err) {
+    console.error("Add petugas events error:", err);
+    return res.status(err.statusCode || 500).json({
+      message: err.message || "Gagal menambahkan penugasan event",
+    });
+  }
+});
+
+// DELETE /api/admin/petugas/:id/events/:eventId -> hapus penugasan event tertentu
+router.delete("/petugas/:id/events/:eventId", async (req, res) => {
+  try {
+    const found = await findPetugasUser(req.params.id);
+    if (found.error) {
+      return res.status(found.status).json({ message: found.error });
+    }
+
+    const eventId = Number(req.params.eventId);
+    if (!Number.isInteger(eventId) || eventId <= 0) {
+      return res.status(400).json({ message: "ID event tidak valid" });
+    }
+
+    const { data: deleted, error: delError } = await supabase
+      .from("petugas_event_assignments")
+      .delete()
+      .eq("petugas_id", found.petugasId)
+      .eq("event_id", eventId)
+      .select("id")
+      .maybeSingle();
+
+    if (delError) {
+      if (isMissingAssignmentsTableError(delError)) {
+        return res.status(503).json({
+          message:
+            "Tabel petugas_event_assignments belum tersedia. Jalankan SQL migration 004_add_petugas_event_assignments.sql terlebih dahulu.",
+        });
+      }
+      throw delError;
+    }
+
+    if (!deleted) {
+      return res.status(404).json({
+        message: "Penugasan event tidak ditemukan untuk petugas ini",
+      });
+    }
+
+    const { data: remainingRows, error: remError } = await supabase
+      .from("petugas_event_assignments")
+      .select("event_id")
+      .eq("petugas_id", found.petugasId)
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true });
+
+    if (remError) throw remError;
+
+    const remainingIds = (remainingRows || []).map((r) => Number(r.event_id));
+    await syncLegacyPrimaryEvent(found.petugasId, remainingIds);
+
+    const refreshed = await getAssignedEventsForPetugas(found.petugasId);
+    const assignedEvents = refreshed?.assigned_events || [];
+
+    return res.json({
+      message: "Penugasan event berhasil dihapus",
+      data: buildPetugasAssignmentResponse(found.petugasId, assignedEvents),
+    });
+  } catch (err) {
+    console.error("Delete petugas event error:", err);
+    return res.status(err.statusCode || 500).json({
+      message: err.message || "Gagal menghapus penugasan event",
     });
   }
 });
@@ -1867,14 +2225,22 @@ router.get("/monitoring-petugas", async (req, res) => {
 
     // Pastikan akun yang pernah melakukan scan tetapi bukan/belum di daftar petugas tetap memiliki nama
     const officerMap = new Map();
+    const { assignmentsByPetugas: officerAssignments } =
+      await fetchAssignmentsByPetugasIds(officersRes.data || []);
+
     for (const o of officersRes.data || []) {
+      const assignedEvents = officerAssignments.get(Number(o.id)) || [];
       officerMap.set(o.id, {
         id: o.id,
         name: o.name,
         email: o.email,
         gate: o.gate ?? null,
-        event_id: o.event_id ?? null,
-        event_title: o.events?.title ?? null,
+        event_id: assignedEvents[0]?.id ?? o.event_id ?? null,
+        event_title:
+          assignedEvents.length > 0
+            ? assignedEvents.map((e) => e.title).join(", ")
+            : o.events?.title ?? null,
+        assigned_events: assignedEvents,
         shift_name: o.shift_name ?? null,
         shift_start: hhmm(o.shift_start),
         shift_end: hhmm(o.shift_end),
@@ -1897,14 +2263,22 @@ router.get("/monitoring-petugas", async (req, res) => {
         )
         .in("id", extraScannerIds);
 
+      const { assignmentsByPetugas: extraAssignments } =
+        await fetchAssignmentsByPetugasIds(extraUsers || []);
+
       for (const u of extraUsers || []) {
+        const assignedEvents = extraAssignments.get(Number(u.id)) || [];
         officerMap.set(u.id, {
           id: u.id,
           name: u.name,
           email: u.email,
           gate: u.gate ?? null,
-          event_id: u.event_id ?? null,
-          event_title: u.events?.title ?? null,
+          event_id: assignedEvents[0]?.id ?? u.event_id ?? null,
+          event_title:
+            assignedEvents.length > 0
+              ? assignedEvents.map((e) => e.title).join(", ")
+              : u.events?.title ?? null,
+          assigned_events: assignedEvents,
           shift_name: u.shift_name ?? null,
           shift_start: hhmm(u.shift_start),
           shift_end: hhmm(u.shift_end),
@@ -1970,6 +2344,7 @@ router.get("/monitoring-petugas", async (req, res) => {
         gate: officer.gate,
         assigned_event_id: officer.event_id,
         assigned_event_title: officer.event_title,
+        assigned_events: officer.assigned_events || [],
         shift_name: officer.shift_name,
         shift_start: officer.shift_start,
         shift_end: officer.shift_end,

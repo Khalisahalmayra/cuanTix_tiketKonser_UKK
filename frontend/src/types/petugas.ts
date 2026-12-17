@@ -1,3 +1,12 @@
+export interface AssignedPetugasEvent {
+  id: number;
+  title: string;
+  status?: string | null;
+  start_at?: string | null;
+  city?: string | null;
+  venue?: string | null;
+}
+
 export interface PetugasProfile {
   id: number | string;
   name: string;
@@ -7,6 +16,7 @@ export interface PetugasProfile {
   shiftStart: string; // "HH:mm" WIB, contoh: "14:00"
   shiftEnd: string; // "HH:mm" WIB, contoh: "22:00"
   eventTitle?: string;
+  assignedEvents?: AssignedPetugasEvent[];
   onlineSince?: string | null; // ISO — waktu login petugas (opsional)
   coordinatorPhone?: string; // nomor koordinator untuk tombol telepon
 }
@@ -21,6 +31,7 @@ export interface PetugasApiResponse {
   shift_start: string;
   shift_end: string;
   event_title?: string;
+  assigned_events?: AssignedPetugasEvent[];
   online_since?: string | null;
   coordinator_phone?: string;
 }
@@ -35,6 +46,9 @@ export function mapPetugasApiResponse(raw: PetugasApiResponse): PetugasProfile {
     shiftStart: raw.shift_start,
     shiftEnd: raw.shift_end,
     eventTitle: raw.event_title,
+    assignedEvents: Array.isArray(raw.assigned_events)
+      ? raw.assigned_events
+      : [],
     onlineSince: raw.online_since,
     coordinatorPhone: raw.coordinator_phone,
   };

@@ -38,6 +38,7 @@ interface OfficerRecap {
   gate: string | null;
   assigned_event_id: number | null;
   assigned_event_title: string | null;
+  assigned_events?: { id: number; title: string }[];
   shift_name: string | null;
   shift_start: string | null;
   shift_end: string | null;
@@ -616,10 +617,24 @@ export default function AdminMonitoringPetugasPage() {
                           </p>
                         </td>
                         <td className="px-5 py-4">
-                          <p className="font-medium text-slate-800">
-                            {officer.assigned_event_title || "Belum ada event"}
-                          </p>
-                          <p className="mt-0.5 text-xs text-slate-500">
+                          {officer.assigned_events &&
+                          officer.assigned_events.length > 0 ? (
+                            <div className="flex flex-wrap gap-1.5">
+                              {officer.assigned_events.map((ev) => (
+                                <span
+                                  key={ev.id}
+                                  className="inline-flex rounded-full border border-[#EEE7F4] bg-[#F8F5FC] px-2.5 py-0.5 text-xs font-medium text-[#7C3AED]"
+                                >
+                                  {ev.title}
+                                </span>
+                              ))}
+                            </div>
+                          ) : (
+                            <p className="font-medium text-slate-800">
+                              {officer.assigned_event_title || "Belum ada event"}
+                            </p>
+                          )}
+                          <p className="mt-1 text-xs text-slate-500">
                             {officer.gate || "Gate belum diatur"}
                             {officer.shift_start && officer.shift_end
                               ? ` · ${

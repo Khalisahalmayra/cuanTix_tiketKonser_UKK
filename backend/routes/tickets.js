@@ -1,6 +1,7 @@
 const express = require("express");
 const supabase = require("../config/database");
 const { checkShift } = require("../utils/shift");
+const { fetchAssignmentsByPetugasIds } = require("../utils/petugasAssignments");
 
 const router = express.Router();
 
@@ -152,16 +153,21 @@ async function getTicket(code) {
 async function getPetugas(userId) {
   const { data, error } = await supabase
     .from("users")
-    .select("gate, event_id")
+    .select("id, gate, event_id, events(id, title, status, start_at, city, venue)")
     .eq("id", userId)
     .eq("role", "petugas")
     .single();
 
   if (error) throw error;
 
+  const { assignmentsByPetugas } = await fetchAssignmentsByPetugasIds([data]);
+  const assignedEvents = assignmentsByPetugas.get(Number(data.id)) || [];
+  const eventIds = assignedEvents.map((ev) => Number(ev.id));
+
   return {
     gate: data?.gate?.trim() || null,
-    eventId: data?.event_id ?? null,
+    eventId: eventIds[0] ?? data?.event_id ?? null,
+    eventIds,
   };
 }
 
@@ -270,18 +276,28 @@ function getTicketStatus(ticket, petugas) {
   const ticketEventId =
     ticket.order_items?.ticket_types?.event_id ?? null;
 
-  if (!petugas.eventId) {
+  const assignedEventIds = Array.isArray(petugas.eventIds)
+    ? petugas.eventIds
+    : petugas.eventId
+      ? [Number(petugas.eventId)]
+      : [];
+
+  if (assignedEventIds.length === 0) {
     return {
       status: "invalid",
       message: "Event petugas belum diatur. Hubungi admin.",
     };
   }
 
-  // Tiket dari event lain tidak boleh diproses.
-  if (Number(ticketEventId) !== Number(petugas.eventId)) {
+  const isAssignedEvent =
+    ticketEventId !== null &&
+    assignedEventIds.some((id) => Number(id) === Number(ticketEventId));
+
+  // Tiket dari event lain yang tidak ditugaskan tidak boleh diproses.
+  if (!isAssignedEvent) {
     return {
       status: "invalid",
-      message: "Tiket ini bukan untuk event yang Anda jaga.",
+      message: "Tiket ini bukan untuk event yang menjadi tanggung jawab Anda.",
     };
   }
 

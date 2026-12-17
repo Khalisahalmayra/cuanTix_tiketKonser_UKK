@@ -1,7 +1,14 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Camera, Clock, MapPin, TriangleAlert, WifiOff } from "lucide-react";
+import {
+  CalendarCheck2,
+  Camera,
+  Clock,
+  MapPin,
+  TriangleAlert,
+  WifiOff,
+} from "lucide-react";
 
 import { PetugasProfile } from "@/types/petugas";
 import { isWithinShift } from "@/lib/petugas";
@@ -60,6 +67,31 @@ export default function ScanStartCard({ profile, onStart }: ScanStartCardProps) 
             {profile.shiftStart}–{profile.shiftEnd}
           </p>
         </div>
+      </div>
+
+      <div className="mt-3 rounded-xl bg-[#F8F4FF] p-3 text-left">
+        <p className="flex items-center gap-1.5 text-xs text-gray-500">
+          <CalendarCheck2 className="h-3.5 w-3.5" />
+          Event yang ditugaskan
+        </p>
+        {profile.assignedEvents && profile.assignedEvents.length > 0 ? (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {profile.assignedEvents.map((ev) => (
+              <span
+                key={ev.id}
+                className="inline-flex items-center rounded-full border border-purple-200 bg-white px-2.5 py-1 text-xs font-semibold text-[#4C1D95]"
+              >
+                {ev.title}
+              </span>
+            ))}
+          </div>
+        ) : (
+          <p className="mt-1 text-xs font-medium text-amber-700">
+            {profile.eventTitle && profile.eventTitle !== "Belum ada event"
+              ? profile.eventTitle
+              : "Belum ada event yang ditugaskan oleh admin."}
+          </p>
+        )}
       </div>
 
       {!online && (
